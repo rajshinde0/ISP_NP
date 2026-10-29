@@ -3,8 +3,8 @@
 *Milestone 7 writeup. Companion to `bench/stage1_scaling.csv`, which holds the measurements
 quoted throughout.*
 
-Stage 1 — choosing the cheapest set of towers that still reaches every customer — is the only
-stage of this project that is not solvable in polynomial time. This document says precisely
+Stage 1 — choosing the cheapest set of towers that still reaches every customer — is the NP-hard
+tower-selection stage; general knapsack also requires a pseudo-polynomial qualification. This document says precisely
 which problem it is, proves it NP-hard, explains why we nonetheless solve it exactly at the
 sizes the demo uses, and states what greedy buys and what it costs.
 
@@ -21,7 +21,7 @@ sizes the demo uses, and states what greedy buys and what it costs.
 - **Objective.** Minimise $\sum_{i \in X} c_i$.
 
 In the code (`planner.py`): $D$ is the demand list, $S_i$ is `C[i]["mask"]` (a bitmask over $D$),
-and $c_i$ is `C[i]["cost"]`. `exact_cover` returns an optimal $X$; `greedy_cover` returns an
+and $c_i$ is `C[i]["cost"]`. `exact_cover` returns an optimal $X$ only when search completes; `greedy_cover` returns an
 approximate one.
 
 ### A precision worth stating explicitly
@@ -105,12 +105,11 @@ PTAS (via shifted-grid or local-search techniques), whereas general set cover do
 
 1. Our discs are **not unit** — two tiers with a 2.25× radius ratio — and costs are non-uniform,
    so the standard unit-disc PTAS does not apply off the shelf.
-2. At the sizes the demo runs, exact branch and bound finishes in **milliseconds** (§6). A PTAS
-   would be slower *and* approximate.
+2. At the sizes the demo runs, exact branch and bound finishes in **milliseconds** (§6). The runtime of a geometric approximation algorithm would require a separate implementation and measurement.
 
 ---
 
-## 5. Every other stage is polynomial
+## 5. Polynomial stages and the knapsack qualification
 
 Stage 1 is the outlier, which is exactly why the plan of action made it the headline.
 
@@ -118,7 +117,7 @@ Stage 1 is the outlier, which is exactly why the plan of action made it the head
 |---|---|---|---|---|
 | 0 | Connectivity | BFS | $O(V+E)$ | P |
 | **1** | **Min-cost cover** | **Backtracking + B&B** | $O(2^{m})$ worst case | **NP-hard** |
-| 1 | (approximation) | Cost-weighted greedy | $O(m^2 |D| / 64)$ | P |
+| 1 | (approximation) | Cost-weighted greedy | $O(m^2 |D|)$ weighted bit visits | P |
 | 2 | 0/1 knapsack | Dynamic programming | $O(nB)$ *pseudo-polynomial* | NP-hard in general |
 | 3 | Minimum spanning tree | Prim | $O(k^2)$ + $k$ Dijkstras | P |
 | 4 | Max-flow / min-cut | Edmonds–Karp | $O(VE^2)$ | P |
@@ -152,31 +151,7 @@ contain a strictly better solution:
 
 ### What that buys, measured
 
-From `bench/stage1_scaling.csv` (60 demand points, seed 0, 20 s limit). "Naive" is the
-**identical recursion with all three rules switched off** (`exact_cover(..., prune=False)`), so
-node counts compare directly:
-
-| $m = |C|$ | naive nodes | naive time | B&B nodes | B&B time | ratio |
-|---|---|---|---|---|---|
-| 8 | 511 | 0.0002 s | 22 | 0.0001 s | 23× |
-| 12 | 8,191 | 0.004 s | 38 | 0.0002 s | 216× |
-| 16 | 127,935 | 0.052 s | 85 | 0.0005 s | 1,505× |
-| 20 | 1,946,815 | 0.850 s | 456 | 0.0030 s | 4,269× |
-| 24 | 30,799,999 | 13.13 s | 676 | 0.0040 s | 45,562× |
-| 28 | 46,284,591 **(timed out)** | >20 s | 572 | 0.0053 s | — |
-
-Three observations for the report:
-
-- **Naive backtracking multiplies its node count by roughly 16 for every 4 extra candidates.**
-  That is $2^4$ — the $2^m$ curve, visible directly in the data.
-- **Branch and bound does not blow up** at these sizes: under 6 ms through $m = 28$, and 0.12 s
-  at $m = 40$. This is *not* a contradiction of NP-hardness — the worst case is untouched, the
-  bounds simply happen to be strong on geometric instances where most candidates are either
-  clearly worth taking or clearly dominated.
-- **A truncated search is not an optimum, and the table proves it.** At $m = 28$ naive's
-  incumbent when the clock ran out was **86.32 k\$**, while B&B *proved* the optimum is
-  **74.14 k\$**. This is why timed-out points are ringed in red on the chart and never reported
-  as optimal.
+Current measurements are in `bench/stage1_scaling.csv` and the main report, regenerated with `python bench.py`. At 24 candidates the completed counts are 30,799,999 naive nodes versus 676 B&B nodes, a reduction of 45,562 times. At 28 candidates B&B completes while naive search hits 20 seconds. Timing and the truncated incumbent depend on the machine. A timed-out search has `optimal=False`; its gap against the true optimum is unknown unless another completed solve establishes it.
 
 ---
 
@@ -208,12 +183,7 @@ weighted instances — it passed on every seed tried but was not sound.)
 **The bound is essentially tight**, so this is not pessimism: there are instances forcing greedy
 to $\Omega(\log n) \cdot \text{OPT}$.
 
-**And no polynomial algorithm does better.** Feige (1998) showed set cover admits no polynomial
-$(1-\varepsilon)\ln n$ approximation unless $\text{NP} \subseteq \text{DTIME}(n^{O(\log\log n)})$;
-Dinur and Steurer (2014) strengthened the assumption to simply $\text{P} \ne \text{NP}$. So
-greedy's $\ln n + 1$ is, up to lower-order terms, **the best any polynomial-time algorithm can
-guarantee**. That is the real argument for shipping greedy alongside the exact solver — not that
-it is a convenient hack, but that it is provably near the theoretical ceiling.
+**Distinguish unrestricted and geometric set cover.** Feige and Dinur-Steurer establish logarithmic approximation hardness for unrestricted set systems. This does not transfer directly to the discs generated here. Weighted disk cover admits constant-factor approximations; see Chan, Grant, Koenemann and Sharpe, *Weighted Capacitated, Priority, and Geometric Set Cover via Improved Quasi-Uniform Sampling* (SODA 2012), https://doi.org/10.1137/1.9781611973099.125. Greedy is a simple baseline with a valid H(d) bound, not the best possible geometric approximation.
 
 ### What we actually observed
 
@@ -232,8 +202,7 @@ demo to land.
 3. Exact solution is exponential in the worst case; branch and bound with a greedy warm start,
    feasibility cuts and a fractional lower bound makes it practical to $m = 40$ here — cutting
    the search tree by up to **45,562×** against the same recursion unpruned.
-4. Greedy guarantees $H(d) \le \ln n + 1$ times optimal, and by Feige / Dinur–Steurer that is
-   essentially optimal for any polynomial-time algorithm.
+4. Greedy guarantees $H(d) \le \ln d + 1$ times optimal for integer demand weights. Geometric algorithms can improve on the general bound.
 5. Every other stage is genuinely polynomial, except stage 2's knapsack, which is
    *pseudo*-polynomial and fast only because the budget is a small number.
 

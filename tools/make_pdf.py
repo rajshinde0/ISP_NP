@@ -1,4 +1,4 @@
-"""Build the report PDF: markdown -> print-styled HTML -> Chrome's print engine.
+"""Build the report PDF using Chrome, or Word on Windows if Chrome cannot run.
 
     python tools/make_pdf.py
 
@@ -12,7 +12,7 @@ Override paths if needed:
 import os
 import subprocess
 import sys
-import tempfile
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -37,7 +37,7 @@ def find_browser():
             return p
     raise SystemExit(
         "No Chrome or Edge found. Install one, or open docs/report.md's HTML in any browser and "
-        "print to PDF manually (the HTML is written next to the PDF when this fails).")
+        "print to PDF manually (the HTML path is printed before browser detection).")
 
 
 def main():
@@ -48,13 +48,17 @@ def main():
 
     with open(src, encoding="utf-8") as fh:
         page = md2html.convert(fh.read())
-    tmpdir = tempfile.mkdtemp(prefix="isp-report-")
+    tmpdir = os.path.join(ROOT, "tmp", "isp-report-" + uuid.uuid4().hex)
+    os.makedirs(tmpdir)
     html_path = os.path.join(tmpdir, "report.html")
     with open(html_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(page)
     print(f"html:  {html_path}  ({len(page):,} bytes)")
 
-    browser = find_browser()
+    try:
+        browser = find_browser()
+    except SystemExit:
+        browser = None
     print(f"engine: {browser}")
     cmd = [
         browser, "--headless", "--disable-gpu", "--no-sandbox",
@@ -62,13 +66,27 @@ def main():
         "--run-all-compositor-stages-before-draw",
         "--virtual-time-budget=10000",               # let fonts and layout settle
         f"--user-data-dir={os.path.join(tmpdir, 'profile')}",
-        f"--print-to-pdf={dst}",
+        f"--print-to-pdf={os.path.join(tmpdir, 'report.pdf')}",
         "file:///" + html_path.replace("\\", "/"),
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    if not os.path.isfile(dst):
-        print(r.stdout[-2000:], r.stderr[-2000:], sep="\n")
-        raise SystemExit("PDF was not produced")
+    r = None
+    if browser:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            print("Chrome exceeded the export deadline.")
+    rendered = os.path.join(tmpdir, "report.pdf")
+    if r is None or r.returncode or not os.path.isfile(rendered) or not os.path.getsize(rendered):
+        if os.name != "nt":
+            raise SystemExit("PDF was not produced; install Chrome or Edge.")
+        print("Chrome unavailable or failed; exporting through installed Microsoft Word.")
+        # Rebuild from the supplied Markdown, so an old report.docx cannot yield a stale PDF.
+        docx_path = os.path.join(tmpdir, "report.docx")
+        subprocess.run(["node", os.path.join(HERE, "md2docx.js"), src, docx_path], check=True)
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                        os.path.join(HERE, "export_word_pdf.ps1"), "-Source", docx_path,
+                        "-Destination", rendered], check=True, timeout=120)
+    os.replace(rendered, dst)
     print(f"pdf:   {dst}  ({os.path.getsize(dst):,} bytes)")
 
 

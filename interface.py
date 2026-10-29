@@ -40,6 +40,14 @@ class Candidate(TypedDict):
     mask: int      # bitmask of the demand indices this site covers (stage 1 only)
 
 
+class DeliveryResult(TypedDict):
+    """Maximum throughput for fixed sites, equipment, backbone and exchange, in Mbps."""
+    delivered_mbps: int
+    tower_load_mbps: list[int]
+    customer_delivered_mbps: list[int]
+    cut: list[tuple[object, object, int]]
+
+
 # ---------------- tunables ----------------
 # Coverage radius by tower tier, metres.  Doubled from the first cut (400/900): at the old
 # radii a candidate reached so little of the map that make_instance had to discard 30-60% of

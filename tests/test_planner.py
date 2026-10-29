@@ -150,7 +150,7 @@ def test_astar_stats_are_recorded_and_the_return_shape_is_unchanged(graph):
 def test_astar_saving_on_the_tower_to_customer_queries_the_app_actually_runs(graph):
     """Pins the figure the README quotes, in the regime the dashboard uses: a built tower to a
     demand point. On synthetic_graph each edge length IS the straight-line distance between its
-    endpoints, so h is not just admissible but exact - hence the large saving."""
+    endpoints, so h is a tight lower bound on many local queries."""
     D, C, _ = P.make_instance(graph, 60, 20, 0)
     towers = [C[i]["node"] for i in P.exact_cover(C, D, 20)["sites"]]
     tot_a = tot_d = 0
@@ -1096,51 +1096,31 @@ def test_flatten_projected_output_feeds_the_rest_of_the_pipeline():
     assert d == pytest.approx(1440.0) and path == [1, 2, 3]
 
 
-def test_osm_graph_falls_back_to_address_when_place_has_no_polygon(monkeypatch):
-    """The real-world failure: Nominatim returns a bare point for most neighbourhood names and
-    graph_from_place rejects it. The address+radius strategy must pick up the slack."""
+def test_osm_graph_uses_radius_for_every_place(monkeypatch):
     import osmnx as ox
     G0, Gp = _fake_osm_pair()
     calls = []
-
-    def no_polygon(*a, **k):
-        calls.append("place")
-        raise TypeError("Nominatim did not geocode query to a (Multi)Polygon")
-
-    def by_address(*a, **k):
-        calls.append("address")
+    def by_address(place, **kwargs):
+        calls.append((place, kwargs))
         return G0
-
-    monkeypatch.setattr(ox, "graph_from_place", no_polygon)
     monkeypatch.setattr(ox, "graph_from_address", by_address)
+    monkeypatch.setattr(ox, "graph_from_place", lambda *a, **k: pytest.fail("unbounded fetch"))
     monkeypatch.setattr(ox, "project_graph", lambda g: Gp)
-    H = P.osm_graph("Karve Nagar, Pune, India")
-    assert calls == ["place", "address"], "both strategies must be tried, in order"
-    assert H.number_of_nodes() == 3
+    assert len(P.osm_graph("Pune, India", dist=1200, network_type="walk")) == 3
+    assert calls == [("Pune, India", {"dist": 1200, "network_type": "walk"})]
 
 
-def test_osm_graph_skips_a_strategy_that_returns_an_empty_graph(monkeypatch):
-    """'Found no graph nodes within the requested polygon' comes back as an empty graph on some
-    osmnx paths rather than an exception; that must still fall through to the next strategy."""
+def test_osm_graph_rejects_an_empty_graph(monkeypatch):
     import osmnx as ox
-    G0, Gp = _fake_osm_pair()
-    monkeypatch.setattr(ox, "graph_from_place", lambda *a, **k: nx.MultiDiGraph())
-    monkeypatch.setattr(ox, "graph_from_address", lambda *a, **k: G0)
-    monkeypatch.setattr(ox, "project_graph", lambda g: Gp)
-    assert P.osm_graph("Kothrud, Pune, India").number_of_nodes() == 3
+    monkeypatch.setattr(ox, "graph_from_address", lambda *a, **k: nx.MultiDiGraph())
+    with pytest.raises(P.OsmFetchError, match="empty graph"):
+        P.osm_graph("Pune")
 
 
-def test_osm_graph_error_names_every_strategy_it_tried(monkeypatch):
-    """When everything fails the user must get something actionable, not a bare traceback."""
+def test_osm_graph_error_names_bounded_strategy(monkeypatch):
     import osmnx as ox
-    monkeypatch.setattr(ox, "graph_from_place", lambda *a, **k: (_ for _ in ()).throw(
-        TypeError("did not geocode query to a (Multi)Polygon")))
-    monkeypatch.setattr(ox, "graph_from_address", lambda *a, **k: (_ for _ in ()).throw(
-        ConnectionError("overpass-api.de timed out")))
-    with pytest.raises(P.OsmFetchError) as excinfo:
-        P.osm_graph("Nowhere, Atlantis")
-    msg = str(excinfo.value)
-    assert "Nowhere, Atlantis" in msg
-    assert "graph_from_place" in msg and "graph_from_address" in msg
-    assert "(Multi)Polygon" in msg and "overpass" in msg
-    assert "synthetic grid" in msg, "the offline escape hatch must be suggested"
+    def fail(*a, **k):
+        raise ConnectionError("Overpass timed out")
+    monkeypatch.setattr(ox, "graph_from_address", fail)
+    with pytest.raises(P.OsmFetchError, match="graph_from_address.*Overpass.*synthetic"):
+        P.osm_graph("Nowhere")

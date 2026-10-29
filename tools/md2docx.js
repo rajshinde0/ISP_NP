@@ -86,7 +86,8 @@ function buildTable(rows) {
     })],
   });
 
-  const mkRow = (cells, isHeader) => new TableRow({
+  const mkRow = (cells, isHeader, last = false) => new TableRow({
+    cantSplit: true,
     tableHeader: isHeader || undefined,
     children: cells.concat(Array(Math.max(0, n - cells.length)).fill("")).slice(0, n)
       .map((t, i) => new TableCell({
@@ -95,6 +96,7 @@ function buildTable(rows) {
         margins: { top: 60, bottom: 60, left: 100, right: 100 },
         children: [new Paragraph({
           spacing: { before: 20, after: 20 },
+          keepNext: !last,
           children: inlineRuns(t, { size: 17, bold: isHeader || undefined }),
         })],
       })),
@@ -103,12 +105,13 @@ function buildTable(rows) {
   return new Table({
     columnWidths: widths,
     width: { size: CONTENT_W, type: WidthType.DXA },
-    rows: [mkRow(header, true)].concat(body.map(r => mkRow(r, false))),
+    rows: [mkRow(header, true)].concat(body.map((r, index) => mkRow(r, false, index === body.length - 1))),
   });
 }
 
 // ---------- block parsing ----------
 const children = [];
+const numberingConfigs = [];
 let i = 0;
 while (i < md.length) {
   const line = md[i];
@@ -121,6 +124,7 @@ while (i < md.length) {
     i++;
     code.forEach((c, idx) => children.push(new Paragraph({
       spacing: { before: idx === 0 ? 120 : 0, after: idx === code.length - 1 ? 120 : 0 },
+      keepNext: idx < code.length - 1,
       shading: { type: ShadingType.CLEAR, fill: "F4F6F8" },
       children: [new TextRun({ text: c || " ", font: "Consolas", size: 16 })],
     })));
@@ -153,44 +157,36 @@ while (i < md.length) {
                  HeadingLevel.HEADING_3][h[1].length - 1];
     children.push(new Paragraph({
       heading: lvl,
+      keepNext: true,
       spacing: { before: h[1].length === 1 ? 0 : 240, after: 120 },
       children: inlineRuns(h[2]),
     }));
     i++; continue;
   }
 
-  // bullet list
-  if (/^\s*[-*]\s+/.test(line)) {
-    while (i < md.length && /^\s*[-*]\s+/.test(md[i])) {
+  // Join physical continuation lines before making one Word list paragraph.
+  if (/^\s*[-*]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
+    const numbered = /^\s*\d+\.\s+/.test(line);
+    const start = numbered ? Number(/^\s*(\d+)\./.exec(line)[1]) : 1;
+    const reference = `list-${numberingConfigs.length}`;
+    if (numbered) numberingConfigs.push({
+      reference,
+      levels: [{ level: 0, format: LevelFormat.DECIMAL, text: "%1.", start,
+        alignment: AlignmentType.START,
+        style: { paragraph: { indent: { left: 720, hanging: 360 } } } }],
+    });
+    const item = numbered ? /^\s*\d+\.\s+/ : /^\s*[-*]\s+/;
+    while (i < md.length && item.test(md[i])) {
       const indent = /^(\s*)/.exec(md[i])[1].length >= 2 ? 1 : 0;
-      children.push(new Paragraph({
-        bullet: { level: indent },
-        spacing: { after: 60 },
-        children: inlineRuns(md[i].replace(/^\s*[-*]\s+/, "")),
-      }));
-      i++;
-      // continuation lines of the same bullet
-      while (i < md.length && /^\s{2,}\S/.test(md[i]) && !/^\s*[-*]\s+/.test(md[i])) {
-        children.push(new Paragraph({
-          bullet: { level: indent }, spacing: { after: 60 },
-          children: inlineRuns(md[i].trim()),
-        }));
-        i++;
+      let text = md[i++].replace(item, "").trim();
+      while (i < md.length && /^\s{2,}\S/.test(md[i]) &&
+             !/^\s*(?:[-*]|\d+\.)\s+/.test(md[i])) {
+        text += " " + md[i++].trim();
       }
-    }
-    continue;
-  }
-
-  // numbered list
-  if (/^\s*\d+\.\s+/.test(line)) {
-    while (i < md.length && (/^\s*\d+\.\s+/.test(md[i]) || /^\s{2,}\S/.test(md[i]))) {
-      const txt = md[i].replace(/^\s*\d+\.\s+/, "").trim();
       children.push(new Paragraph({
-        numbering: { reference: "num", level: 0 },
-        spacing: { after: 60 },
-        children: inlineRuns(txt),
+        ...(numbered ? { numbering: { reference, level: 0 } } : { bullet: { level: indent } }),
+        spacing: { after: 60 }, children: inlineRuns(text),
       }));
-      i++;
     }
     continue;
   }
@@ -226,24 +222,18 @@ while (i < md.length) {
 }
 
 const doc = new Document({
-  numbering: {
-    config: [{
-      reference: "num",
-      levels: [{ level: 0, format: LevelFormat.DECIMAL, text: "%1.", alignment: AlignmentType.START,
-                 style: { paragraph: { indent: { left: 720, hanging: 360 } } } }],
-    }],
-  },
+  numbering: { config: numberingConfigs },
   styles: {
     default: { document: { run: { font: "Calibri", size: 21 } } },
     paragraphStyles: [
       { id: "Title", name: "Title", basedOn: "Normal", next: "Normal",
-        run: { size: 40, bold: true, color: "1F3864" }, paragraph: { spacing: { after: 200 } } },
+        run: { size: 40, bold: true, color: "000000" }, paragraph: { spacing: { after: 200 } } },
       { id: "Heading1", name: "Heading 1", basedOn: "Normal", next: "Normal",
-        run: { size: 30, bold: true, color: "1F3864" }, paragraph: { spacing: { before: 280, after: 140 } } },
+        run: { size: 30, bold: true, color: "000000" }, paragraph: { spacing: { before: 280, after: 140 } } },
       { id: "Heading2", name: "Heading 2", basedOn: "Normal", next: "Normal",
-        run: { size: 25, bold: true, color: "2E5496" }, paragraph: { spacing: { before: 240, after: 120 } } },
+        run: { size: 25, bold: true, color: "000000" }, paragraph: { spacing: { before: 240, after: 120 } } },
       { id: "Heading3", name: "Heading 3", basedOn: "Normal", next: "Normal",
-        run: { size: 22, bold: true, color: "2E5496" }, paragraph: { spacing: { before: 200, after: 100 } } },
+        run: { size: 22, bold: true, color: "000000" }, paragraph: { spacing: { before: 200, after: 100 } } },
     ],
   },
   sections: [{

@@ -120,7 +120,7 @@ def test_stage_5_compares_dijkstra_against_astar(planned):
     rows = None
     for t in planned.table:
         cols = list(t.value.columns) if hasattr(t.value, "columns") else []
-        if "nodes expanded" in cols:
+        if "heap pops" in cols:
             rows = t.value
             break
     assert rows is not None, "the Dijkstra-vs-A* table did not render"
@@ -128,7 +128,7 @@ def test_stage_5_compares_dijkstra_against_astar(planned):
     assert any("Dijkstra" in a for a in algos) and any("A*" in a for a in algos)
     dists = list(rows["distance m"])
     assert dists[0] == dists[1], f"A* disagreed with Dijkstra: {dists}"
-    expanded = list(rows["nodes expanded"])
+    expanded = list(rows["heap pops"])
     assert expanded[1] <= expanded[0], "A* expanded more nodes than Dijkstra"
     assert not planned.error, [str(e.value) for e in planned.error]
 

@@ -1,0 +1,136 @@
+{
+  "graph_nodes": 625,
+  "graph_edges": 1110,
+  "configurations": [
+    {
+      "seed": 0,
+      "towers": 6,
+      "build": 80.93,
+      "greedy": 110.24,
+      "equipment": 60,
+      "cable_m": 14011.03,
+      "requested_mbps": 3315,
+      "unreachable_mbps": 0,
+      "access_shortfall_mbps": 600,
+      "delivered_mbps": {
+        "median": 2510,
+        "center": 2510,
+        "centroid": 1705
+      },
+      "fixed_assignment_mbps": {
+        "median": 2510,
+        "center": 2510,
+        "centroid": 1705
+      }
+    },
+    {
+      "seed": 1,
+      "towers": 7,
+      "build": 82.11,
+      "greedy": 82.11,
+      "equipment": 66,
+      "cable_m": 12396.1,
+      "requested_mbps": 3675,
+      "unreachable_mbps": 100,
+      "access_shortfall_mbps": 410,
+      "delivered_mbps": {
+        "median": 1900,
+        "center": 1895,
+        "centroid": 1895
+      },
+      "fixed_assignment_mbps": {
+        "median": 1900,
+        "center": 1720,
+        "centroid": 1720
+      }
+    },
+    {
+      "seed": 2,
+      "towers": 5,
+      "build": 68.75,
+      "greedy": 111.16,
+      "equipment": 52,
+      "cable_m": 12483.29,
+      "requested_mbps": 2980,
+      "unreachable_mbps": 250,
+      "access_shortfall_mbps": 235,
+      "delivered_mbps": {
+        "median": 2495,
+        "center": 2300,
+        "centroid": 2495
+      },
+      "fixed_assignment_mbps": {
+        "median": 2495,
+        "center": 2300,
+        "centroid": 2495
+      }
+    },
+    {
+      "seed": 3,
+      "towers": 6,
+      "build": 73.09,
+      "greedy": 73.68,
+      "equipment": 73,
+      "cable_m": 13174.34,
+      "requested_mbps": 3085,
+      "unreachable_mbps": 130,
+      "access_shortfall_mbps": 0,
+      "delivered_mbps": {
+        "median": 2955,
+        "center": 2955,
+        "centroid": 2955
+      },
+      "fixed_assignment_mbps": {
+        "median": 2835,
+        "center": 2835,
+        "centroid": 2835
+      }
+    },
+    {
+      "seed": 4,
+      "towers": 5,
+      "build": 63.77,
+      "greedy": 63.77,
+      "equipment": 52,
+      "cable_m": 12599.55,
+      "requested_mbps": 3105,
+      "unreachable_mbps": 55,
+      "access_shortfall_mbps": 530,
+      "delivered_mbps": {
+        "median": 2520,
+        "center": 2520,
+        "centroid": 2065
+      },
+      "fixed_assignment_mbps": {
+        "median": 2520,
+        "center": 2520,
+        "centroid": 2065
+      }
+    },
+    {
+      "seed": 5,
+      "towers": 6,
+      "build": 73.48,
+      "greedy": 82.75,
+      "equipment": 66,
+      "cable_m": 12717.42,
+      "requested_mbps": 3040,
+      "unreachable_mbps": 295,
+      "access_shortfall_mbps": 0,
+      "delivered_mbps": {
+        "median": 2745,
+        "center": 2745,
+        "centroid": 2745
+      },
+      "fixed_assignment_mbps": {
+        "median": 2745,
+        "center": 2745,
+        "centroid": 2745
+      }
+    }
+  ],
+  "routing_40_pairs_seed_11": {
+    "dijkstra": 12013,
+    "astar": 3561
+  }
+}

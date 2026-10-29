@@ -31,10 +31,10 @@ def plot_benchmark(rows, plt):
     ns = [r["n_cand"] for r in rows]
     fig, ax = plt.subplots(1, 2, figsize=(10, 3.4))
     for key, label, style in SOLVERS:
-        ax[0].semilogy(ns, [r[key]["runtime_s"] + 1e-6 for r in rows], style, label=label)
+        ax[0].semilogy(ns, [r[key]["runtime_s"] + 1e-6 if r[key] else float("nan") for r in rows], style, label=label)
     # ring the truncated searches: a timed-out run is NOT the optimum and must not read as one
     to = [(r["n_cand"], r[k]["runtime_s"] + 1e-6) for r in rows for k in ("naive", "bb")
-          if r[k].get("timed_out")]
+          if r[k] and r[k].get("timed_out")]
     if to:
         ax[0].plot([p[0] for p in to], [p[1] for p in to], "o", ms=14, mfc="none", mec="red",
                    mew=2, label="hit time limit (NOT optimal)")
@@ -42,7 +42,12 @@ def plot_benchmark(rows, plt):
     ax[0].set_ylabel("seconds")
     ax[0].set_title("runtime (log scale)")
     ax[0].legend(fontsize=7)
-    ax[1].plot(ns, [r["bb"]["cost"] for r in rows], "o-", label="exact (B&B)")
+    ax[1].plot(ns, [r["bb"]["cost"] if r["bb"]["optimal"] else float("nan")
+                    for r in rows], "o-", label="proven optimum (B&B)")
+    incumbents = [r for r in rows if r["bb"]["found"] and not r["bb"]["optimal"]]
+    if incumbents:
+        ax[1].plot([r["n_cand"] for r in incumbents], [r["bb"]["cost"] for r in incumbents],
+                   "rx", label="best found (not proven optimal)")
     ax[1].plot(ns, [r["greedy"]["cost"] for r in rows], "s--", label="greedy")
     ax[1].set_xlabel("|C| candidate sites")
     ax[1].set_ylabel("total build cost (k$)")
@@ -58,14 +63,18 @@ def table_rows(rows):
     for r in rows:
         nv, bb, gr = r["naive"], r["bb"], r["greedy"]
         out.append({
-            "|C|": r["n_cand"],
-            "|D|": r["n_demand"],
-            "naive nodes": f"{nv['nodes']:,}" + (" (timed out)" if nv["timed_out"] else ""),
+            "|C|": r["n_cand"], "|D|": r["n_demand"],
+            "naive nodes": "skipped" if nv is None else f"{nv['nodes']:,}" +
+                           (" (timed out)" if nv["timed_out"] else ""),
             "B&B nodes": f"{bb['nodes']:,}",
-            "nodes saved": "-" if nv["timed_out"] else f"{nv['nodes'] / max(1, bb['nodes']):.0f}x",
-            "exact k$": bb["cost"],
+            "B&B status": "optimal" if bb["optimal"] else
+                          ("best found" if bb["found"] else "no feasible solution"),
+            "nodes saved": "-" if nv is None or nv["timed_out"] or not bb["optimal"] else
+                           f"{nv['nodes'] / max(1, bb['nodes']):.0f}x",
+            "B&B build k$": bb["cost"] if bb["found"] else "-",
             "greedy k$": gr["cost"],
-            "greedy gap": f"{100 * (gr['cost'] - bb['cost']) / max(1e-9, bb['cost']):.1f}%",
+            "greedy gap": f"{100 * (gr['cost'] - bb['cost']) / max(1e-9, bb['cost']):.1f}%"
+                          if bb["optimal"] else "unknown",
         })
     return out
 
@@ -74,7 +83,7 @@ def write_csv(rows, path):
     """Every field of every solver, one row per size - the raw data behind the figures."""
     fields = ["n_cand", "n_demand"]
     for key, _, _ in SOLVERS:
-        fields += [f"{key}_{f}" for f in ("cost", "runtime_s", "nodes", "coverage_pct", "timed_out")]
+        fields += [f"{key}_{f}" for f in ("cost", "runtime_s", "nodes", "coverage_pct", "timed_out", "optimal", "status")]
     with open(path, "w", newline="", encoding="utf-8") as fh:
         wr = csv.DictWriter(fh, fieldnames=fields)
         wr.writeheader()
@@ -82,7 +91,14 @@ def write_csv(rows, path):
             row = {"n_cand": r["n_cand"], "n_demand": r["n_demand"]}
             for key, _, _ in SOLVERS:
                 s = r[key]
-                row[f"{key}_cost"] = s["cost"]
+                row[f"{key}_status"] = "skipped" if s is None else (
+                    "optimal" if s.get("optimal") else
+                    "timed out" if s.get("timed_out") else
+                    "heuristic" if key == "greedy" else "infeasible")
+                if s is None:
+                    continue
+                row[f"{key}_optimal"] = s.get("optimal", "")
+                row[f"{key}_cost"] = s["cost"] if s.get("found", True) else ""
                 row[f"{key}_runtime_s"] = f"{s['runtime_s']:.6f}"
                 row[f"{key}_nodes"] = s.get("nodes", "")
                 row[f"{key}_coverage_pct"] = s["coverage_pct"]
@@ -97,7 +113,7 @@ def write_markdown(rows, path, meta):
              f"`|D|`={meta['demand']}, seed {meta['seed']}, {meta['limit']} s limit, "
              f"{meta['graph']}. Naive backtracking is the *identical recursion* with every bound "
              f"removed, so node counts are directly comparable.", "",
-             "| " + " | ".join(cols) + " |",
+             "| " + " | ".join(c.replace("|", "\\|") for c in cols) + " |",
              "|" + "|".join("---" for _ in cols) + "|"]
     for row in tbl:
         lines.append("| " + " | ".join(str(row[c]) for c in cols) + " |")
@@ -133,10 +149,6 @@ def main():
     rows = P.benchmark(G, sizes=sizes, n_demand=args.demand, seed=args.seed, limit=args.limit,
                        naive=not args.no_naive,
                        progress=lambda f, n: print(f"  |C|={n:<3} done ({100 * f:.0f}%)"))
-    if args.no_naive:   # keep the writers' shape uniform
-        for r in rows:
-            r["naive"] = {"cost": r["bb"]["cost"], "runtime_s": 0.0, "nodes": 0,
-                          "coverage_pct": r["bb"]["coverage_pct"], "timed_out": False}
 
     csv_path = os.path.join(args.out, "stage1_scaling.csv")
     png_path = os.path.join(args.out, "stage1_scaling.png")

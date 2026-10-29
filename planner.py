@@ -3,7 +3,7 @@ import heapq, math, random, time
 from collections import deque
 import networkx as nx
 
-from interface import RADIUS, BASE_COST, OPTIONS, TIER_BONUS, HEADROOM, LAT0, LON0
+from interface import RADIUS, BASE_COST, OPTIONS, TIER_BONUS, HEADROOM, LAT0, LON0, DeliveryResult
 
 
 # ---------------- Stage 0: graph ----------------
@@ -61,43 +61,20 @@ def _flatten_projected(Gp, G0):
 
 
 def osm_graph(place, dist=3000, network_type="drive"):
-    """Fetch a real road network for `place`, in metres, ready for every downstream stage.
-
-    Two strategies, in order:
-      1. graph_from_place - correct when the name geocodes to a real boundary polygon (a city or
-         an administrative district).
-      2. graph_from_address with a `dist` radius - needed because most *neighbourhood* names come
-         back from Nominatim as a bare point, and graph_from_place rejects anything that is not a
-         (Multi)Polygon. The radius also bounds the download, so a broad query cannot hang the
-         demo the way an unbounded city-wide fetch does.
-
-    Raises OsmFetchError listing what each strategy said. Needs network access: the geocoder
-    (Nominatim) and the road data (Overpass) are separate services, and Overpass is the slow one.
-    """
+    """Fetch roads within dist metres of the geocoded place, never a full city boundary."""
+    if not place or not place.strip() or not math.isfinite(dist) or dist <= 0:
+        raise ValueError("Enter a place and a positive OSM radius.")
     import osmnx as ox
-    attempts, G0 = [], None
-    strategies = (
-        ("graph_from_place", lambda: ox.graph_from_place(place, network_type=network_type)),
-        (f"graph_from_address(dist={dist}m)",
-         lambda: ox.graph_from_address(place, dist=dist, network_type=network_type)),
-    )
-    for name, fetch in strategies:
-        try:
-            G = fetch()
-        except Exception as e:                      # geocode miss, wrong geometry, network, ...
-            attempts.append(f"{name}: {type(e).__name__}: {e}")
-            continue
-        if G.number_of_nodes():
-            G0 = G
-            break
-        attempts.append(f"{name}: returned an empty graph")
-    if G0 is None:
+    try:
+        G0 = ox.graph_from_address(place, dist=dist, network_type=network_type)
+        if not G0.number_of_nodes():
+            raise ValueError("returned an empty graph")
+        return _flatten_projected(ox.project_graph(G0), G0)
+    except Exception as e:
         raise OsmFetchError(
-            f"Could not build a road network for {place!r}.\n  "
-            + "\n  ".join(attempts)
-            + "\n\nTry a broader name (a city or district rather than a neighbourhood), "
-              "check the spelling, or use the synthetic grid offline.")
-    return _flatten_projected(ox.project_graph(G0), G0)
+            f"Could not build a road network for {place!r}: "
+            f"graph_from_address(dist={dist}m): {type(e).__name__}: {e}. "
+            "Check the place and radius, or use the synthetic grid offline.") from e
 
 
 def components(G):
@@ -119,6 +96,8 @@ def components(G):
 
 def largest_component(G):
     comps = components(G)
+    if not comps:
+        raise ValueError("The road graph is empty. Choose a larger OSM radius.")
     big = max(comps, key=len)
     return G.subgraph(big).copy(), len(comps) - 1  # graph, number of excluded components
 
@@ -134,6 +113,11 @@ def make_instance(G, n_demand, n_cand, seed=0):
     """
     rng = random.Random(seed)
     nodes = list(G.nodes)
+    if not nodes:
+        raise ValueError("The road graph is empty. Choose a larger OSM radius.")
+    if any(not isinstance(n, int) or n < 0 or n > len(nodes) for n in (n_demand, n_cand)):
+        raise ValueError(f"Road graph has {len(nodes)} nodes. Request fewer demand points or "
+                         "candidate towers, or choose a larger OSM radius.")
     cx = sum(G.nodes[n]["x"] for n in nodes) / len(nodes)
     cy = sum(G.nodes[n]["y"] for n in nodes) / len(nodes)
     core = sorted(nodes, key=lambda n: math.hypot(G.nodes[n]["x"] - cx, G.nodes[n]["y"] - cy))[: max(1, len(nodes) // 5)]
@@ -189,14 +173,15 @@ def _result(name, C, D, chosen, t0, extra=None):
     for i in chosen:
         cov |= C[i]["mask"]
     r = {"solver": name, "sites": sorted(chosen), "cost": round(sum(C[i]["cost"] for i in chosen), 2),
-         "coverage_pct": round(100 * wmask(cov, w) / max(1, sum(w)), 1), "runtime_s": time.perf_counter() - t0}
+         "coverage_pct": round(100 * wmask(cov, w) / sum(w) if sum(w) else 100.0, 1), "runtime_s": time.perf_counter() - t0}
     r.update(extra or {})
     return r
 
 
 def greedy_cover(C, D):
-    """Cost-weighted greedy: max (newly covered weight / cost). Approximation ratio H(n) <= ln(n)+1.
-    O(|C|^2 * |D|/64) - each of at most |C| rounds rescores every candidate."""
+    """Cost-weighted greedy: max (newly covered weight / cost).
+    Bound H(d) <= ln(d)+1, where d is the largest total demand weight in a set.
+    O(|C|^2 * |D|) weighted bit visits - each of at most |C| rounds rescores every candidate."""
     t0 = time.perf_counter()
     w = [d["w"] for d in D]
     unc, chosen = (1 << len(D)) - 1, []
@@ -236,6 +221,14 @@ def exact_cover(C, D, time_limit=30.0, prune=True):
     for i in range(n - 1, -1, -1):
         suffix[i] = suffix[i + 1] | masks[i]
     warm = 0.0
+    if suffix[0] != full:
+        return _result("exact (B&B)" if prune else "naive backtracking", C, D, [],
+                       time.perf_counter(), {"nodes": 0, "timed_out": False, "pruned": prune,
+                       "found": False, "optimal": False, "warmstart_s": 0.0})
+    if not full:
+        return _result("exact (B&B)" if prune else "naive backtracking", C, D, [],
+                       time.perf_counter(), {"nodes": 0, "timed_out": False, "pruned": prune,
+                       "found": True, "optimal": True, "warmstart_s": 0.0})
     if prune:
         t0 = time.perf_counter()
         g = greedy_cover(C, D)  # incumbent -> strong initial bound
@@ -247,6 +240,8 @@ def exact_cover(C, D, time_limit=30.0, prune=True):
     state = {"timeout": False, "nodes": 0}
 
     def rec(i, cov, cost, chosen):
+        if state["timeout"]:
+            return
         state["nodes"] += 1
         if time.perf_counter() - t0 > time_limit:
             state["timeout"] = True
@@ -273,7 +268,8 @@ def exact_cover(C, D, time_limit=30.0, prune=True):
     rec(0, 0, 0.0, [])
     return _result("exact (B&B)" if prune else "naive backtracking", C, D, best[1], t0,
                    {"nodes": state["nodes"], "timed_out": state["timeout"], "pruned": prune,
-                    "found": best[0] < math.inf, "warmstart_s": round(warm, 6)})
+                    "found": best[0] < math.inf,
+                    "optimal": best[0] < math.inf and not state["timeout"], "warmstart_s": round(warm, 6)})
 
 
 # ---------------- Stage 2: knapsack ----------------
@@ -350,28 +346,37 @@ def dijkstra(G, src, dst=None, stats=None):
     return dist[dst], path[::-1]
 
 
+def heuristic_scale(G):
+    """Conservative distance scale; zero safely reduces A* to Dijkstra."""
+    scale, usable = 1.0, False
+    for u, v, edge in G.edges(data=True):
+        length = edge["length"]
+        if not math.isfinite(length) or length < 0:
+            raise ValueError("Road edge lengths must be finite and nonnegative.")
+        a, b = G.nodes[u], G.nodes[v]
+        straight = math.hypot(a["x"] - b["x"], a["y"] - b["y"])
+        if not math.isfinite(straight):
+            raise ValueError("Road coordinates must be finite.")
+        if straight > 0:
+            usable = True
+            scale = min(scale, length / straight)
+    return scale * (1 - 1e-12) if usable else 0.0
+
+
 def astar(G, src, dst, stats=None):
-    """A* on edge "length", guided towards dst by a straight-line heuristic.
+    """A* with a consistent scaled Euclidean heuristic; returns (distance, path).
 
-    h(n) = Euclidean distance from n to dst in the **projected metre** coordinates. This is
-    admissible: a road between two points is never shorter than the straight line between them,
-    so h never over-estimates, A* never settles a node too early, and the distance it returns is
-    exactly Dijkstra's optimum. It is also consistent (the triangle inequality holds for straight
-    lines), so no node needs re-expanding once settled.
-
-    On the synthetic grid h is not merely admissible but *exact* - synthetic_graph sets each edge
-    length to the Euclidean distance between its endpoints - which is why the node saving there is
-    so large (~85%). On real OSM roads, which bend, the heuristic is looser and the saving smaller.
-
-    O((V+E) log V) worst case, identical to Dijkstra: the heuristic changes the constant, not the
-    complexity, and degenerates to Dijkstra when h == 0. Returns (distance, path), the same shape
-    as dijkstra(G, src, dst).
+    Scale <= length(u,v)/Euclidean(u,v) on every edge. By triangle inequality,
+    h(u) <= length(u,v) + h(v), including mixed OSM/projected distance models.
+    Recompute in O(E) per query so graph mutations cannot leave a stale scale.
+    Overall O((V+E) log V); h is a lower bound, not an exact grid distance.
     """
+    scale = heuristic_scale(G)
     tn = G.nodes[dst]
 
     def h(n):
         nn = G.nodes[n]
-        return math.hypot(nn["x"] - tn["x"], nn["y"] - tn["y"])
+        return scale * math.hypot(nn["x"] - tn["x"], nn["y"] - tn["y"])
 
     g, prev, done = {src: 0.0}, {}, set()
     pq, popped, expansions, found = [(h(src), 0.0, src)], 0, 0, False
@@ -394,6 +399,7 @@ def astar(G, src, dst, stats=None):
         # expansions == settled is the invariant a *consistent* heuristic buys: once a node is
         # settled its g is final, so it never needs re-expanding. Dropping the `done` guard above
         # would still give the right answer - it would just do this work more than once per node.
+        stats["heuristic_scale"] = scale
         stats["popped"] = popped
         stats["expansions"] = expansions
         stats["settled"] = len(done)
@@ -487,6 +493,8 @@ def prim(dm):
     # Documentary rather than load-bearing: every key starts at infinity, so the first min() picks
     # index 0 whether or not this line runs (verified over 5k random matrices). It is kept because
     # "the tree starts at tower 0" is the intent, and relying on min()'s tie-breaking would not be.
+    if not k:
+        return [], 0.0
     key[0] = 0
     for _ in range(k):
         u = min((i for i in range(k) if not in_t[i]), key=lambda i: key[i])
@@ -667,7 +675,11 @@ def edmonds_karp(cap, s, t, flows=None):
     as capacity minus residual, so it is exact only where the network has no antiparallel arcs -
     true of the bipartite assignment network, NOT of the backbone (whose undirected links become
     arcs both ways, letting the residual of one absorb the cancellation of the other)."""
+    if s == t:
+        raise ValueError("Source and sink must differ.")
     res = {u: dict(vs) for u, vs in cap.items()}
+    res.setdefault(s, {})
+    res.setdefault(t, {})
     for u, vs in cap.items():
         for v in vs:
             res.setdefault(v, {}).setdefault(u, 0)
@@ -731,19 +743,31 @@ def build_flow_network(tower_caps, edges, demand_mbps, exchange):
 
 
 def describe_cut(cut):
-    """Translate min-cut arcs out of the split-node network back into plan language. Returns
-    (readable rows, saturated backbone links, towers whose own equipment is the bottleneck)."""
+    """Readable rows, backbone link ids and equipment-limited tower ids.
+
+    Tags distinguish transit (in->out), access (out->access), and customer arcs.
+    The return shape remains compatible with the original backbone-only model.
+    """
     def name(x):
-        return x if isinstance(x, str) else "T%d.%s" % (x[1], x[0])
+        if isinstance(x, str):
+            return x
+        return f"D{x[1]}" if x[0] == "customer" else f"T{x[1]}.{x[0]}"
 
     rows, links, nodes = [], set(), set()
     for u, v, c in cut:
-        rows.append((name(u), name(v), c))
+        kind = "supply"
         if isinstance(u, tuple) and isinstance(v, tuple):
-            if u[1] != v[1]:
-                links.add(frozenset((u[1], v[1])))         # a backbone link is saturated
+            if u[0] == "out" and v[0] == "in":
+                links.add(frozenset((u[1], v[1])))
+                kind = "backbone"
+            elif (u[0], v[0]) in (("in", "out"), ("out", "access")):
+                nodes.add(u[1])
+                kind = "transit equipment" if u[0] == "in" else "access equipment"
             else:
-                nodes.add(u[1])                            # the tower's own kit is the limit
+                kind = "coverage"
+        elif isinstance(u, tuple) and v == "SINK":
+            kind = "fulfilled customer demand" if u[0] == "customer" else "tower demand"
+        rows.append((f"{name(u)} ({kind})", name(v), c))
     return rows, links, nodes
 
 
@@ -827,6 +851,36 @@ def assign_customers_flow(G, C, D, sites, caps, mbps):
     return load, total - served
 
 
+def deliver_customers_flow(G, C, D, sites, caps, edges, exchange, mbps) -> DeliveryResult:
+    """Joint assignment/backbone maximum flow for fixed equipment and exchange.
+
+    Transit and local access share each non-exchange tower's in->out capacity.
+    Upstream bypasses the exchange transit arc, but not its access-radio limit.
+    Customer sink arcs bound total delivery even when several towers cover them.
+    """
+    if len(caps) != len(sites) or any(c < 0 for c in caps) or mbps <= 0:
+        raise ValueError("Supply one nonnegative capacity per tower and positive Mbps.")
+    if not sites:
+        return {"delivered_mbps": 0, "tower_load_mbps": [],
+                "customer_delivered_mbps": [0] * len(D), "cut": []}
+    if not 0 <= exchange < len(sites):
+        raise ValueError("Exchange must identify a built tower.")
+    cap = build_flow_network(caps, edges, [0] * len(sites), exchange)
+    for k, c in enumerate(caps):
+        cap[("out", k)][("access", k)] = c
+    for j, hits in enumerate(_covering(G, C, D, sites)):
+        need = D[j]["w"] * mbps
+        cap[("customer", j)] = {"SINK": need}
+        for _, k in hits:
+            cap.setdefault(("access", k), {})[("customer", j)] = need
+    flows = {}
+    delivered, cut = edmonds_karp(cap, "EX", "SINK", flows)
+    return {"delivered_mbps": delivered,
+            "tower_load_mbps": [flows[(("out", k), ("access", k))] for k in range(len(sites))],
+            "customer_delivered_mbps": [flows[(("customer", j), "SINK")] for j in range(len(D))],
+            "cut": cut}
+
+
 def benchmark(G, sizes=(8, 12, 16, 20, 24, 28), n_demand=60, seed=1, limit=20, naive=True, progress=None):
     """Stage-1 runtime scaling: naive backtracking vs branch-and-bound vs greedy, all three on
     the same instance at each |C|. One dict per size; a `timed_out` row is NOT an optimum."""
@@ -860,14 +914,16 @@ if __name__ == "__main__":
     print("stage 2 caps  ", caps)
     print("stage 2 spend ", spends, "= %.1f k$ equipment on top of %.1f k$ build" % (sum(spends), e["cost"]))
     edges, total, dm = backbone(G, towers, extra_links=2)
-    exch = choose_exchange(dm, "median", load=dem)
+    assigned, _ = assign_customers_flow(G, C, D, sites, caps, 5)
+    exch = choose_exchange(dm, "median", load=assigned)
     print("exchange  T%d (1-median; total %.2f km, worst %.2f km)"
           % (exch, sum(dm[exch]) / 1000, max(dm[exch]) / 1000))
-    cap = build_flow_network(caps, edges, dem, exch)
-    flow, cut = edmonds_karp(cap, "EX", "SINK")
+    delivery = deliver_customers_flow(G, C, D, sites, caps, edges, exch, 5)
+    flow, cut = delivery["delivered_mbps"], delivery["cut"]
+    requested = dropped["requested_weight"] * 5
     rows, links, nodes = describe_cut(cut)
-    print("cable m", round(total), "| flow", flow, "of demand", sum(dem),
-          "(%.0f%%)" % (100 * flow / max(1, sum(dem))))
+    print("cable m", round(total), "| flow", flow, "of requested", requested,
+          "(%.0f%%)" % (100 * flow / max(1, requested)))
     print("min-cut", rows)
     print("  saturated links", sorted(tuple(sorted(l)) for l in links),
           "| towers capped by own kit", sorted(nodes))
