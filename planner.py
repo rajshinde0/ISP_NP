@@ -714,6 +714,102 @@ def edmonds_karp(cap, s, t, flows=None):
     return flow, cut
 
 
+def min_cost_flow(cap, cost, s, t, required=None, flows=None):
+    """Min-cost max-flow by successive shortest paths with Johnson potentials. O(F * E log V).
+
+    Max-flow alone is indifferent between equally-large solutions, so it will happily route a
+    customer to a farther tower when a nearer one would have served them just as well - a
+    limitation assign_customers_flow documents but cannot fix. Attaching a per-unit cost (road
+    distance) and minimising it removes the ambiguity: among all maximum flows, return a cheapest.
+
+    cap, cost: dict u -> dict v -> capacity / cost-per-unit. Every arc in `cap` needs a cost.
+    required:  stop once this much flow is pushed (None = push the maximum).
+    flows:     optional dict, filled with {(u, v): units on that arc}.
+
+    Returns (flow, total_cost).
+
+    Why potentials. Residual graphs contain negative-cost reverse arcs, which Dijkstra cannot
+    handle. Johnson's reweighting w'(u,v) = w(u,v) + pot[u] - pot[v] keeps every reduced cost
+    non-negative while preserving which paths are shortest, so each iteration is a Dijkstra rather
+    than a Bellman-Ford. Costs here are non-negative to begin with, so the initial potentials are
+    simply zero - no Bellman-Ford pass is needed at all.
+    """
+    if s == t:
+        raise ValueError("Source and sink must differ.")
+
+    # Edge-INDEXED residual graph, not dict-of-dicts keyed by (u, v). That matters: when the
+    # network holds an antiparallel pair - both u->v and v->u, which the undirected backbone
+    # produces constantly - a (u, v)-keyed store makes the reverse arc of u->v collide with the
+    # real arc v->u, overwriting its cost with a negative one. A genuinely traversable arc with
+    # negative cost sends successive-shortest-paths round a negative cycle forever. Here every
+    # arc owns its own slot and its reverse is at index ^1, so nothing can collide.
+    nodes = {s, t}
+    for u, vs in cap.items():
+        nodes.add(u)
+        nodes.update(vs)
+    adj = {u: [] for u in nodes}
+    head, ecap, ecost, arc_of = [], [], [], {}
+
+    def add_arc(u, v, c, w):
+        arc_of[(u, v)] = len(head)
+        adj[u].append(len(head)); head.append(v); ecap.append(c); ecost.append(w)
+        adj[v].append(len(head)); head.append(u); ecap.append(0); ecost.append(-w)
+
+    for u, vs in cap.items():
+        for v, c in vs.items():
+            if v not in cost.get(u, {}):
+                raise ValueError(f"arc {u!r}->{v!r} has a capacity but no cost")
+            if cost[u][v] < 0:
+                raise ValueError("min_cost_flow requires non-negative arc costs.")
+            add_arc(u, v, c, cost[u][v])
+    base = list(ecap)
+    pot = {u: 0 for u in nodes}                             # zero is valid: all costs >= 0
+    flow = total = 0
+    seq = 0                 # heap tiebreaker: node labels here mix strings with tuples
+    while required is None or flow < required:
+        dist, via = {s: 0}, {}
+        pq, done = [(0, 0, s)], set()
+        while pq:
+            d, _, u = heapq.heappop(pq)
+            if u in done:
+                continue
+            done.add(u)
+            for ei in adj[u]:
+                if ecap[ei] <= 0:
+                    continue
+                v = head[ei]
+                nd = d + ecost[ei] + pot[u] - pot[v]        # reduced cost, provably >= 0
+                if nd < dist.get(v, math.inf):
+                    dist[v], via[v] = nd, ei
+                    # never let the heap fall through to comparing v: these networks label nodes
+                    # "SRC", ("d", 3), ("t", 1), "SINK" together, and str < tuple is a TypeError
+                    seq += 1
+                    heapq.heappush(pq, (nd, seq, v))
+        if t not in dist:
+            break                                           # sink unreachable: flow is maximal
+        for u in dist:
+            pot[u] += dist[u]
+        push, v = math.inf, t                               # bottleneck along the chosen path
+        while v != s:
+            ei = via[v]
+            push = min(push, ecap[ei])
+            v = head[ei ^ 1]                                # ei^1 points back at ei's tail
+        if required is not None:
+            push = min(push, required - flow)
+        v = t
+        while v != s:
+            ei = via[v]
+            ecap[ei] -= push
+            ecap[ei ^ 1] += push
+            total += push * ecost[ei]                       # reverse arcs carry a negative cost
+            v = head[ei ^ 1]
+        flow += push
+    if flows is not None:
+        for (u, v), ei in arc_of.items():
+            flows[(u, v)] = base[ei] - ecap[ei]
+    return flow, total
+
+
 def build_flow_network(tower_caps, edges, demand_mbps, exchange):
     """Exchange -> towers -> customers, with **node splitting**: tower k becomes
     ("in",k)->("out",k) carrying that tower's equipment capacity, so a tower cannot relay more
@@ -823,10 +919,10 @@ def assign_customers_flow(G, C, D, sites, caps, mbps):
     "this much demand cannot be served with the equipment purchased" - and strictly more honest
     than the greedy version, which reports nothing and silently overloads instead.
 
-    Deliberate limitation: max-flow maximises the TOTAL served and is indifferent between tied
-    optima, so a customer may be routed to a farther tower when a nearer one would have done.
-    Fixing that is a min-cost flow, out of scope here; the objective is customers served, which is
-    what the dashboard reports.
+    Known limitation, now addressed: max-flow maximises the TOTAL served and is indifferent
+    between tied optima, so a customer may be routed to a farther tower when a nearer one would
+    have done. assign_customers_min_cost fixes that by pricing each coverage arc at its distance.
+    Both are kept, and experiment E5 measures the gap between them.
     """
     cov = _covering(G, C, D, sites)
     cap = {}
@@ -849,6 +945,49 @@ def assign_customers_flow(G, C, D, sites, caps, mbps):
     served, _ = edmonds_karp(cap, "SRC", "SINK", flows=flows)
     load = [flows.get((("t", k), "SINK"), 0) for k in range(len(sites))]
     return load, total - served
+
+
+def assign_customers_min_cost(G, C, D, sites, caps, mbps, flows=None):
+    """Capacity-aware assignment that also minimises how far customers are served from.
+
+    Identical network to assign_customers_flow - same coverage rule via _covering, same capacities
+    - with a price on every coverage arc equal to the customer-to-tower distance in metres. Among
+    all assignments serving the maximum number of customers, min_cost_flow returns one of least
+    total distance, which is exactly the tie-breaking max-flow cannot do.
+
+    Returns (load_mbps per tower, unserved_mbps, total_distance_cost). The third value is the
+    quantity being minimised: sum over served customers of (Mbps delivered x metres to the serving
+    tower), so it is comparable between the two strategies on the same instance.
+
+    flows: optional dict, filled with {(("d", j), ("t", k)): Mbps} - which customer ended up on
+    which tower. Needed to audit the reported distance against the assignment it came from.
+    """
+    cov = _covering(G, C, D, sites)
+    cap, cost = {}, {}
+
+    def arc(u, v, c, w):
+        cap.setdefault(u, {})[v] = c
+        cost.setdefault(u, {})[v] = w
+
+    total = sum(d["w"] * mbps for d in D)
+    for j, d in enumerate(D):
+        if not cov[j]:
+            continue                       # no built tower reaches it: counts as unserved
+        need = d["w"] * mbps
+        arc("SRC", ("d", j), need, 0)
+        for dist, k in cov[j]:
+            arc(("d", j), ("t", k), need, round(dist))   # price = metres to that tower
+    for k, c in enumerate(caps):
+        arc(("t", k), "SINK", c, 0)
+    cap.setdefault("SINK", {})
+    cost.setdefault("SINK", {})
+    picked = {}
+    served, distance_cost = min_cost_flow(cap, cost, "SRC", "SINK", flows=picked)
+    load = [picked.get((("t", k), "SINK"), 0) for k in range(len(sites))]
+    if flows is not None:
+        flows.update({(a, b): f for (a, b), f in picked.items()
+                      if f > 0 and isinstance(a, tuple) and a[0] == "d"})
+    return load, total - served, distance_cost
 
 
 def deliver_customers_flow(G, C, D, sites, caps, edges, exchange, mbps) -> DeliveryResult:
