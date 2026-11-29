@@ -25,7 +25,8 @@ python tools/measure_results.py   # service and routing measurements
 | Module | Role |
 |---|---|
 | `interface.py` | Shared data, DeliveryResult type and calibrated constants |
-| `planner.py` | BFS, cover solvers, knapsack, Prim, Kruskal, union-find, Tarjan, exchange placement, flow, routing |
+| `planner.py` | BFS, cover solvers, knapsack, Prim, Kruskal, union-find, Tarjan, exchange placement, max-flow, min-cost flow, routing |
+| `resilience.py` | Stage 7: disruptions, recovery actions, greedy/exact strategies, plan auditor |
 | `app.py` | Streamlit and Folium dashboard |
 | `bench.py` | Exact/naive/greedy comparisons and charts |
 | `tests/` | Algorithm, dashboard and report regressions |
@@ -56,6 +57,46 @@ With seed 3, combined flow delivers all 2,955 reachable Mbps versus 2,835 from f
 The exact solver reports `found`, `timed_out` and `optimal`. A timed-out incumbent is not a proven optimum; its greedy optimality gap is unknown. Skipped naive searches are explicitly skipped in tables, CSV and charts.
 
 `A*` scales its Euclidean heuristic against every stored edge length, including OSM projection differences. Preparation costs O(E) per query. The dashboard compares heap pops, including stale entries; this is not a complete runtime measurement.
+
+## Stage 7: disruption and recovery
+
+Stages 0-6 assume nothing goes wrong. Stage 7 breaks the network on purpose - a tower fails, a
+link is cut, every tower drops to 40% capacity, demand surges - and asks what the cheapest way
+back is. Eight named scenarios in `interface.py`; pick one in the sidebar.
+
+Recovery buys **actions**: activate one of the candidate sites stage 1 chose not to build (it is
+already in `C`, already costed, and gets a link to its nearest surviving tower), or lay a link
+between two live towers. Every strategy is scored by one number:
+
+    total cost = unserved Mbps x 0.2 k$ + what the actions cost
+
+This is the project's spine restated on a damaged network: **choosing the actions is NP-hard, the
+flow that follows is solved exactly**, so strategies differ only in what they buy and their totals
+are directly comparable.
+
+Measured over 36 runs (6 seeds x 6 scenarios), every strategy meeting the identical disruption:
+
+| | |
+|---|---|
+| `exact` ever beaten by `greedy` | **0** - as it must be, for an exhaustive search |
+| `greedy` ever worse than doing nothing | **0** |
+| `greedy` matched `exact` exactly | **33 / 36** |
+| mean gap of `greedy` over `exact` | **0.60%** (worst single run 12.20%) |
+| flow solves: `greedy` vs `exact` | **26 vs 917** - a 35x price for that last 0.60% |
+| recovery improved on doing nothing | 26 / 36 |
+| disruptions that cost no bandwidth at all | 6 / 36 |
+
+That last row is worth keeping: the redundant links mean some failures are genuinely free, and the
+dashboard says so rather than implying every scenario is a crisis.
+
+**Every plan is audited independently.** `validate_recovery_plan` re-derives the whole thing from
+the damaged network - action legality, prices recomputed from the network, the flow re-solved, the
+total recomputed - and trusts none of the strategy's own numbers. 0 failures across all 108 plans.
+
+`exact` enumerates **every** subset of its candidate pool, or refuses to run. An earlier version
+capped the pool at the cheapest few candidates, which quietly left out the tower activations that
+actually restore service and made "exact" about twice as dear as greedy; a truncated exhaustive
+search is not one.
 
 ## Validation and limitations
 

@@ -1,7 +1,10 @@
+import random
+
 import folium, streamlit as st
 import matplotlib.pyplot as plt
 from streamlit_folium import st_folium
 import planner as P
+import resilience as R
 import bench
 
 st.set_page_config(page_title="ISP Network Planner", layout="wide")
@@ -22,6 +25,9 @@ with st.sidebar:
                          help="median: least total road distance to the towers, weighted by "
                               "customer load. center: least worst-case distance. centroid: the "
                               "original rule, nearest the geometric middle, ignores the roads.")
+    scenario = st.selectbox("Disruption scenario (stage 7)", list(R.SCENARIOS),
+                            help="Breaks the planned network on purpose, then compares recovery "
+                                 "strategies. 'normal' leaves it untouched.")
     redundancy = st.radio("Redundancy placement", ["bridges", "cheapest"], horizontal=True,
                           help="bridges: spend each link where it removes a single point of "
                                "failure. cheapest: the globally cheapest links, which may leave "
@@ -86,6 +92,20 @@ if run:
                   "Additional backbone shortfall": sum(dem) - flow,
                   "Delivered": flow}
     cut_rows, cut_links, cut_nodes = P.describe_cut(cut)
+    # ---- stage 7: disruption and recovery ----
+    base_state = R.plan_state(sites, caps, edges, exch, D)
+    damaged, applied = R.run_scenario(base_state, scenario, random.Random(seed))
+    healthy_score = R.score(base_state, G, C, D, mbps)
+    damage_score = R.score(damaged, G, C, D, mbps)
+    plans = {}
+    for strat in R.STRATEGIES:
+        try:
+            plan, _ = R.recover(damaged, G, C, D, mbps, strategy=strat, dm=dm,
+                                max_actions=10, max_links=4, max_towers=6)
+            plan["audit"] = R.validate_recovery_plan(damaged, plan, G, C, D, mbps, dm=dm)
+        except ValueError as exc:
+            plan = {"strategy": strat, "error": str(exc)}
+        plans[strat] = plan
     st.session_state["r"] = dict(G=G, D=D, C=C, ex=ex, gr=gr, sites=sites, towers=towers, edges=edges,
                                  cable=cable, flow=flow, cut_rows=cut_rows, cut_links=cut_links,
                                  cut_nodes=cut_nodes, dem=dem, exch=exch, caps=caps, picks=picks,
@@ -94,6 +114,8 @@ if run:
                                  total_demand=total_demand, spof=spof, extra=extra,
                                  redundancy=redundancy, dm=dm, exch_compare=exch_compare,
                                  exch_mode=exch_mode, delivery=delivery, accounting=accounting,
+                                 scenario=scenario, applied=applied, healthy_score=healthy_score,
+                                 damage_score=damage_score, plans=plans, damaged=damaged,
                                  params=dict(n_d=n_d, n_c=n_c, seed=seed, limit=limit,
                                              budget=budget, mbps=mbps, src=src, place=place,
                                              osm_dist=osm_dist))
@@ -104,6 +126,7 @@ if not r:
     st.stop()
 
 G, D, C = r["G"], r["D"], r["C"]
+P_SHORTAGE = R.SHORTAGE_PENALTY_PER_MBPS
 build, equip = r["ex"]["cost"], sum(r["spends"])
 c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Towers built" + (" (optimal)" if r["ex"]["optimal"] else " (best found)"), len(r["sites"]))
@@ -256,6 +279,60 @@ st.table([{"rule": mode + (" (in use)" if mode == r["exch_mode"] else ""),
 st.caption("The exchange must sit at a tower, so 1-median and 1-center are solvable exactly by "
            "enumerating the k candidates - unlike general k-median, which is NP-hard. The original "
            "`centroid` rule ignores the road network, which is why it can lose on both measures.")
+
+# ---- stage 7: disruption and recovery ----
+st.subheader("Stage 7: disruption and recovery")
+_healthy, _damage = r["healthy_score"], r["damage_score"]
+if not r["applied"]:
+    st.info(f"Scenario **{r['scenario']}** leaves the network untouched: "
+            f"{_healthy['delivered_mbps']} of {_healthy['requested_mbps']} Mbps delivered.")
+else:
+    st.write("**What happened:** " + "; ".join(R.describe(e) for e in r["applied"]) + ".")
+    lost = _healthy["delivered_mbps"] - _damage["delivered_mbps"]
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Delivered before", f"{_healthy['delivered_mbps']} Mbps")
+    d2.metric("Delivered after", f"{_damage['delivered_mbps']} Mbps",
+              f"{-lost:+d} Mbps", delta_color="normal")
+    # The healthy network already fails to serve some demand, so the shortage cost AFTER a
+    # disruption is not what the disruption cost - report the increment, or a scenario that
+    # happened to break something redundant looks expensive when it cost nothing.
+    _extra = _damage["shortage_cost"] - _healthy["shortage_cost"]
+    d3.metric("Cost of this scenario", f"{_extra:+.0f} k$",
+              f"total shortfall now {_damage['shortage_cost']:.0f} k$ "
+              f"at {P_SHORTAGE} k$/Mbps", delta_color="off")
+
+    if lost == 0:
+        st.info("This disruption cost no delivered bandwidth - the redundancy absorbed it. "
+                "Recovery below still helps, but against the shortfall the network already had, "
+                "not against damage from this scenario.")
+    rows = []
+    for strat in R.STRATEGIES:
+        plan = r["plans"][strat]
+        if "error" in plan:
+            rows.append({"strategy": strat, "total cost k$": "-", "delivered Mbps": "-",
+                         "actions": plan["error"][:60], "spend k$": "-",
+                         "flow solves": "-", "audit": "-"})
+            continue
+        rows.append({"strategy": strat,
+                     "total cost k$": round(plan["total_cost"], 1),
+                     "delivered Mbps": plan["delivered_mbps"],
+                     "actions": "; ".join(a.describe() for a in plan["actions"]) or "none",
+                     "spend k$": round(plan["action_cost"], 1),
+                     "flow solves": plan["flow_solves"],
+                     "audit": "valid" if not plan["audit"] else "FAILED: " + "; ".join(plan["audit"])})
+    st.table(rows)
+
+    _best = min((p for p in r["plans"].values() if "error" not in p),
+                key=lambda p: p["total_cost"], default=None)
+    if _best is not None:
+        st.caption(
+            f"Total cost = unserved Mbps x {P_SHORTAGE} k$ + what the actions cost, so every "
+            f"strategy is scored by one number. Cheapest here: **{_best['strategy']}** at "
+            f"{_best['total_cost']:.1f} k$ against {r['plans']['none']['total_cost']:.1f} k$ for "
+            f"doing nothing. `exact` enumerates every subset of candidate actions (2^k flow "
+            f"solves) and is the reference `greedy` is measured against; it refuses to run rather "
+            f"than truncate its candidate pool. Every plan is re-derived from scratch by an "
+            f"independent auditor - the `audit` column is that check, not the strategy's own word.")
 
 # ---- stage 4 ----
 st.subheader("Stage 4: bottleneck (min-cut)")

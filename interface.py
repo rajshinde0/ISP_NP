@@ -73,3 +73,38 @@ HEADROOM = 2.0
 # Anchor for turning the synthetic grid's metric x/y into plottable lat/lon (central Pune).
 # Display only - the OSM path carries its own real coordinates.
 LAT0, LON0 = 18.5204, 73.8567
+
+
+# ---------------- stage 7: disruption and recovery ----------------
+# What one Mbps of unserved demand costs the operator, k$. This is the exchange rate that lets a
+# recovery action's price be compared against the service it restores, so every strategy can be
+# scored by one number. Calibrated against the build side: a tower costs roughly 20-45 k$ all-in
+# (build + equipment + a link), so at 0.2 it pays for itself once it restores ~110-225 Mbps.
+# Too low and no action is ever worth taking; too high and every action is, and the comparison
+# between strategies stops discriminating.
+SHORTAGE_PENALTY_PER_MBPS = 0.2
+
+# Laying fibre, k$ per km. Deliberately cheap next to a tower: re-linking an isolated part of the
+# backbone should be the first thing a recovery strategy reaches for, building a new tower the
+# last. Typical links here are 1-5 km, so 2-10 k$ against a tower's 20-45 k$.
+CABLE_COST_PER_KM = 2.0
+
+# Named disruption scenarios for the dashboard and the experiments. Each is a list of events;
+# `pct` is a percentage and only applies to capacity_degraded and demand_surge. `target` of None
+# means "choose at random with the scenario's seed", which is what the experiments use so that
+# every strategy meets the identical disruption.
+SCENARIOS = {
+    "normal":                [],
+    "tower_failure":         [{"type": "tower_failure", "target": None}],
+    "link_failure":          [{"type": "link_failure", "target": None}],
+    "capacity_reduction":    [{"type": "capacity_degraded", "target": None, "pct": 40}],
+    "demand_surge":          [{"type": "demand_surge", "target": None, "pct": 60}],
+    "multiple_disruptions":  [{"type": "tower_failure", "target": None},
+                              {"type": "link_failure", "target": None}],
+    "recovery_after_failure": [{"type": "tower_failure", "target": None},
+                               {"type": "restore_tower", "target": None}],
+    "stress_test":           [{"type": "tower_failure", "target": None},
+                              {"type": "tower_failure", "target": None},
+                              {"type": "link_failure", "target": None},
+                              {"type": "demand_surge", "target": None, "pct": 50}],
+}
