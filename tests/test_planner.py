@@ -1114,7 +1114,83 @@ def test_osm_graph_rejects_an_empty_graph(monkeypatch):
     import osmnx as ox
     monkeypatch.setattr(ox, "graph_from_address", lambda *a, **k: nx.MultiDiGraph())
     with pytest.raises(P.OsmFetchError, match="empty graph"):
-        P.osm_graph("Pune")
+        P.osm_graph("Pune", attempts=1)
+
+
+def test_osm_graph_retries_a_busy_overpass_and_succeeds(monkeypatch):
+    """Overpass sheds load with 502 and tells callers to back off and retry. It should, and the
+    second or third attempt usually works - returning the error straight to the user instead
+    wastes a fetch that was about to succeed."""
+    import osmnx as ox
+    G0, Gp = _fake_osm_pair()
+    tries, waits = [], []
+
+    def busy_twice(place, **kwargs):
+        tries.append(place)
+        if len(tries) < 3:
+            raise RuntimeError("'overpass-api.de' responded: 502 Bad Gateway # all query "
+                               "workers are busy and the request queue is full")
+        return G0
+
+    monkeypatch.setattr(ox, "graph_from_address", busy_twice)
+    monkeypatch.setattr(ox, "project_graph", lambda g: Gp)
+    monkeypatch.setattr(P.time, "sleep", lambda d: waits.append(d))
+    assert len(P.osm_graph("Mumbai, India", on_retry=lambda *a: None)) == 3
+    assert len(tries) == 3, "should have retried twice before succeeding"
+    assert waits == [3.0, 6.0], f"backoff should double, got {waits}"
+
+
+def test_osm_graph_does_not_retry_a_permanent_failure(monkeypatch):
+    """A misspelt place will not geocode on the third attempt either. Retrying it only makes the
+    user wait three times as long for the same answer."""
+    import osmnx as ox
+    tries, waits = [], []
+
+    def no_such_place(*a, **k):
+        tries.append(1)
+        raise ValueError("Nominatim geocoder returned 0 results for query 'Narnia'")
+
+    monkeypatch.setattr(ox, "graph_from_address", no_such_place)
+    monkeypatch.setattr(P.time, "sleep", lambda d: waits.append(d))
+    with pytest.raises(P.OsmFetchError, match="will fail the same way"):
+        P.osm_graph("Narnia")
+    assert len(tries) == 1, "a geocode miss must not be retried"
+    assert waits == []
+
+
+def test_osm_graph_reports_retries_to_the_caller(monkeypatch):
+    """The dashboard uses this to say what it is doing; without it a long backoff is a hang."""
+    import osmnx as ox
+    G0, Gp = _fake_osm_pair()
+    seen, n = [], []
+
+    def busy_once(*a, **k):
+        n.append(1)
+        if len(n) == 1:
+            raise TimeoutError("connection to overpass-api.de timed out")
+        return G0
+
+    monkeypatch.setattr(ox, "graph_from_address", busy_once)
+    monkeypatch.setattr(ox, "project_graph", lambda g: Gp)
+    monkeypatch.setattr(P.time, "sleep", lambda d: None)
+    P.osm_graph("Pune", on_retry=lambda a, t, d, e: seen.append((a, t, d, type(e).__name__)))
+    assert seen == [(1, 3, 3.0, "TimeoutError")]
+
+
+def test_transient_and_permanent_failures_are_told_apart():
+    transient = [ConnectionError("connection reset by peer"),
+                 TimeoutError("timed out"),
+                 RuntimeError("responded: 502 Bad Gateway"),
+                 RuntimeError("504 gateway timeout"),
+                 RuntimeError("all query workers are busy and the request queue is full"),
+                 RuntimeError("429 Too Many Requests")]
+    permanent = [ValueError("Nominatim geocoder returned 0 results"),
+                 TypeError("did not geocode query to a (Multi)Polygon"),
+                 ValueError("returned an empty graph")]
+    for exc in transient:
+        assert P._is_transient(exc), f"{exc!r} should be retried"
+    for exc in permanent:
+        assert not P._is_transient(exc), f"{exc!r} should NOT be retried"
 
 
 def test_osm_graph_error_names_bounded_strategy(monkeypatch):
@@ -1123,4 +1199,4 @@ def test_osm_graph_error_names_bounded_strategy(monkeypatch):
         raise ConnectionError("Overpass timed out")
     monkeypatch.setattr(ox, "graph_from_address", fail)
     with pytest.raises(P.OsmFetchError, match="graph_from_address.*Overpass.*synthetic"):
-        P.osm_graph("Nowhere")
+        P.osm_graph("Nowhere", attempts=1)

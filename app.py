@@ -42,8 +42,17 @@ with st.sidebar:
 def load(src, place, osm_dist):
     # `src` is unused on purpose: it is here only so switching source invalidates the cache.
     # cache_resource, not cache_data - the latter deep-copies the whole graph on every rerun.
-    G = P.osm_graph(place, dist=osm_dist) if src.startswith("Open") else P.synthetic_graph()
-    return P.largest_component(G)
+    if not src.startswith("Open"):
+        return P.largest_component(P.synthetic_graph())
+
+    # Overpass sheds load under pressure and asks callers to back off and retry. Say so while it
+    # happens: a silent three-minute wait is indistinguishable from a hang.
+    def note(attempt, total, delay, exc):
+        st.info(f"OpenStreetMap's Overpass server was busy (attempt {attempt} of {total}: "
+                f"{type(exc).__name__}). Waiting {delay:.0f}s and retrying - this is its load, "
+                f"not your query.")
+
+    return P.largest_component(P.osm_graph(place, dist=osm_dist, on_retry=note))
 
 
 if run:

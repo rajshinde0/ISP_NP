@@ -60,21 +60,75 @@ def _flatten_projected(Gp, G0):
     return H
 
 
-def osm_graph(place, dist=3000, network_type="drive"):
-    """Fetch roads within dist metres of the geocoded place, never a full city boundary."""
+def _is_transient(exc):
+    """Is this worth retrying, or will it fail identically forever?
+
+    Overpass is a free, shared, heavily loaded service. It sheds load with 502/504 and its own
+    "all query workers are busy" message, and the connection itself times out under congestion -
+    all of which clear on their own. A misspelt place or a location with no drivable roads will
+    not, and retrying those just makes the user wait three times as long for the same answer.
+    """
+    name = type(exc).__name__
+    if name in ("ConnectTimeout", "ReadTimeout", "Timeout", "ConnectionError",
+                "ConnectionResetError", "ChunkedEncodingError", "ProtocolError"):
+        return True
+    text = str(exc).lower()
+    if any(s in text for s in ("timed out", "timeout", "connection", "reset by peer")):
+        return True
+    return any(s in text for s in ("502", "503", "504", "bad gateway", "gateway timeout",
+                                   "too many requests", "429", "at capacity",
+                                   "query workers are busy", "request queue is full"))
+
+
+def osm_graph(place, dist=3000, network_type="drive", attempts=3, on_retry=None):
+    """Fetch roads within dist metres of the geocoded place, never a full city boundary.
+
+    Retries transient failures with exponential backoff, which is exactly what Overpass's own
+    overload message asks callers to do ("wait a short interval, then retry; if it fails again,
+    double the wait"). Permanent failures - a place that does not geocode, a radius containing no
+    roads - are raised immediately rather than retried, because waiting changes nothing.
+
+    on_retry(attempt, total, delay, exc) is called before each wait, so a UI can say what it is
+    doing instead of appearing to hang.
+
+    The request timeout is also pulled down from osmnx's 180-second default: a connect that hangs
+    for three minutes and then fails is far worse for an interactive dashboard than one that
+    fails in twenty seconds and is retried.
+    """
     if not place or not place.strip() or not math.isfinite(dist) or dist <= 0:
         raise ValueError("Enter a place and a positive OSM radius.")
     import osmnx as ox
+    previous_timeout = ox.settings.requests_timeout
+    ox.settings.requests_timeout = min(previous_timeout, 45)
+    last = None
     try:
-        G0 = ox.graph_from_address(place, dist=dist, network_type=network_type)
-        if not G0.number_of_nodes():
-            raise ValueError("returned an empty graph")
-        return _flatten_projected(ox.project_graph(G0), G0)
-    except Exception as e:
-        raise OsmFetchError(
-            f"Could not build a road network for {place!r}: "
-            f"graph_from_address(dist={dist}m): {type(e).__name__}: {e}. "
-            "Check the place and radius, or use the synthetic grid offline.") from e
+        for attempt in range(1, attempts + 1):
+            try:
+                G0 = ox.graph_from_address(place, dist=dist, network_type=network_type)
+                if not G0.number_of_nodes():
+                    raise ValueError("returned an empty graph")
+                return _flatten_projected(ox.project_graph(G0), G0)
+            except Exception as exc:
+                last = exc
+                if attempt == attempts or not _is_transient(exc):
+                    break
+                delay = 2.0 ** (attempt - 1) * 3.0          # 3s, then 6s, then 12s...
+                if on_retry:
+                    on_retry(attempt, attempts, delay, exc)
+                time.sleep(delay)
+    finally:
+        ox.settings.requests_timeout = previous_timeout
+
+    transient = _is_transient(last)
+    advice = ("OpenStreetMap's public Overpass server is shared and rate-limited, and it refuses "
+              "work when busy; this is its load, not your query. Wait a minute and try again, "
+              "reduce the radius, or use the synthetic grid, which needs no network at all."
+              if transient else
+              "Check the spelling and try a more specific place, or reduce the radius - this "
+              "looks like a query that will fail the same way however often it is retried.")
+    raise OsmFetchError(
+        f"Could not build a road network for {place!r} after {attempts} attempt(s): "
+        f"graph_from_address(dist={dist}m): {type(last).__name__}: {last}. {advice}") from last
 
 
 def components(G):
