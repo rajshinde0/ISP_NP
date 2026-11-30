@@ -3,9 +3,11 @@ import random
 import folium, streamlit as st
 import matplotlib.pyplot as plt
 from streamlit_folium import st_folium
+import dispatch as CR
 import planner as P
 import resilience as R
 import spectral as SP
+import spectrum as CH
 import bench
 
 st.set_page_config(page_title="ISP Network Planner", layout="wide")
@@ -29,6 +31,13 @@ with st.sidebar:
     scenario = st.selectbox("Disruption scenario (stage 7)", list(R.SCENARIOS),
                             help="Breaks the planned network on purpose, then compares recovery "
                                  "strategies. 'normal' leaves it untouched.")
+    interference = st.radio("Interference model (stage 8)", list(CH.MODELS), horizontal=True,
+                            help="geometric: coverage circles overlap at all. shared_customer: "
+                                 "the towers have a demand point in common, so the clash is "
+                                 "audible to someone. The second is a subset of the first.")
+    crew_mode = st.radio("Crew round (stage 9)", list(CR.MODES), horizontal=True,
+                         help="maintenance: visit every built tower. repair: visit only what the "
+                              "disruption scenario broke.")
     redundancy = st.radio("Redundancy placement", ["bridges", "cheapest"], horizontal=True,
                           help="bridges: spend each link where it removes a single point of "
                                "failure. cheapest: the globally cheapest links, which may leave "
@@ -117,6 +126,17 @@ if run:
         except ValueError as exc:
             plan = {"strategy": strat, "error": str(exc)}
         plans[strat] = plan
+    # ---- stage 8: channel assignment ----
+    channels = {strat: CH.channel_plan(G, C, sites, model=interference, strategy=strat)
+                for strat in ("naive", "dsatur", "exact")}
+    # The same colouring applied to the plan stage 1 rejected, which is where E7 found the only
+    # effect that mattered: a greedy build needs more spectrum than the optimal one.
+    channels["greedy_build"] = CH.channel_plan(G, C, gr["sites"], model=interference,
+                                               strategy="dsatur")
+    # ---- stage 9: crew dispatch ----
+    # Weighted by customers per tower, not Mbps, so "customer-hours" means what it says. Built
+    # from the DAMAGED state so repair mode sees the scenario's casualties.
+    crew = CR.crew_plan(damaged, dm, cust, mode=crew_mode)
     st.session_state["r"] = dict(G=G, D=D, C=C, ex=ex, gr=gr, sites=sites, towers=towers, edges=edges,
                                  cable=cable, flow=flow, cut_rows=cut_rows, cut_links=cut_links,
                                  cut_nodes=cut_nodes, dem=dem, exch=exch, caps=caps, picks=picks,
@@ -125,6 +145,8 @@ if run:
                                  total_demand=total_demand, spof=spof, extra=extra,
                                  spec=spec, redundancy=redundancy, dm=dm, exch_compare=exch_compare,
                                  exch_mode=exch_mode, delivery=delivery, accounting=accounting,
+                                 channels=channels, crew=crew, cust=cust,
+                                 interference=interference, crew_mode=crew_mode,
                                  scenario=scenario, applied=applied, healthy_score=healthy_score,
                                  damage_score=damage_score, plans=plans, damaged=damaged,
                                  params=dict(n_d=n_d, n_c=n_c, seed=seed, limit=limit,
@@ -138,6 +160,17 @@ if not r:
 
 G, D, C = r["G"], r["D"], r["C"]
 P_SHORTAGE = R.SHORTAGE_PENALTY_PER_MBPS
+
+
+def md(text):
+    """Escape dollar signs for Streamlit's markdown.
+
+    Streamlit renders $...$ as inline LaTeX, so a caption quoting two amounts in k$ silently
+    swallows everything between them into a maths span. Found by looking at a screenshot: the
+    stage 8 caption rendered half its text as monospace maths, and the stage 7 caption had been
+    doing the same thing since it was written.
+    """
+    return text.replace("$", r"\$")
 build, equip = r["ex"]["cost"], sum(r["spends"])
 c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Towers built" + (" (optimal)" if r["ex"]["optimal"] else " (best found)"), len(r["sites"]))
@@ -222,12 +255,25 @@ for i, j, dist in r["edges"]:
                     tooltip=f"{dist:.0f} m"
                             + (" (saturated: min-cut)" if bott else "")
                             + (" (single point of failure)" if brid else "")).add_to(m)
+# Stage 8's answer, drawn as a ring round each tower. Deliberately a ring rather than a
+# recoloured pin: the pin colours would have to come from folium's fixed named palette, which
+# already collides with the link and route colours the legend below defines.
+CHANNEL_HEX = ["#1f77b4", "#2ca02c", "#9467bd", "#8c564b", "#17becf", "#e377c2", "#7f7f7f",
+               "#bcbd22"]
+_colouring = r["channels"]["dsatur"]["colouring"]
 for k, s in enumerate(r["sites"]):
     c = C[s]
     folium.Circle(ll(c["node"]), radius=P.RADIUS[c["tier"]], color="green" if c["tier"] == "mid" else "purple",
                   fill=True, fill_opacity=0.08, weight=1).add_to(m)
+    ch = _colouring[k] if k < len(_colouring) else 0
+    # Radius 18, not 12: at 12 the ring sat exactly under the stage-9 badge and the tower pin,
+    # and the browser check showed it present in the DOM but invisible on the rendered map.
+    folium.CircleMarker(ll(c["node"]), radius=18, color=CHANNEL_HEX[ch % len(CHANNEL_HEX)],
+                        weight=5, fill=False, opacity=0.95,
+                        tooltip=f"T{k} broadcasts on channel {ch + 1}").add_to(m)
     folium.Marker(ll(c["node"]), tooltip=f"Tower {k} ({c['tier']}, build {c['cost']}k$, "
                   f"{r['caps'][k]} Mbps capacity, {r['delivery']['tower_load_mbps'][k]} Mbps delivered"
+                  f", channel {ch + 1}"
                   f"{', EXCHANGE' if k == r['exch'] else ''}"
                   f"{', OWN KIT SATURATED' if k in r['cut_nodes'] else ''})").add_to(m)
 
@@ -251,6 +297,33 @@ if abs(dist - dist_a) > 1e-6:
 if path:
     folium.PolyLine([ll(n) for n in path], color="orange", weight=5,
                     tooltip=f"routed path, {dist:.0f} m").add_to(m)
+
+# ---- stage 9: the crew round, drawn along the actual roads ----
+# Each leg is re-routed with Dijkstra rather than drawn as a straight line between towers. The
+# distance matrix already holds ROAD distances, so a straight line would understate the drive it
+# is labelled with - and at most ten legs, one Dijkstra each, is cheap.
+_crew_draw = r["crew"].get("min_downtime") or r["crew"].get("two_opt")
+if _crew_draw and len(_crew_draw["tour"]) > 1:
+    _tour = _crew_draw["tour"]
+    for _leg, (_a, _b) in enumerate(zip(_tour, _tour[1:] + _tour[:1]), 1):
+        _, _seg = P.dijkstra(G, r["towers"][_a], r["towers"][_b])
+        if _seg:
+            folium.PolyLine([ll(n) for n in _seg], color="#111111", weight=3,
+                            dash_array="2,12", opacity=0.9,
+                            tooltip=f"crew leg {_leg}: T{_a} to T{_b}").add_to(m)
+    for _order, _stop in enumerate(_tour, 1):
+        folium.Marker(
+            ll(r["towers"][_stop]),
+            # Offset to the upper right of the tower rather than centred on it: a badge sitting
+            # on the location covered both the channel ring and the pin, which the DOM could not
+            # tell us and the screenshot could.
+            icon=folium.DivIcon(
+                icon_size=(22, 22), icon_anchor=(-18, 30),
+                html=(
+                    '<div style="background:#111;color:#fff;border-radius:50%;width:22px;'
+                    'height:22px;line-height:22px;text-align:center;font:bold 13px sans-serif;'
+                    f'box-shadow:0 0 4px #fff">{_order}</div>')),
+            tooltip=f"crew stop {_order} of {len(_tour)}: T{_stop}").add_to(m)
 st_folium(m, height=550, width=None, returned_objects=[])
 # The map had no legend at all, so none of these encodings were discoverable.
 st.caption(
@@ -261,7 +334,9 @@ st.caption(
     "**thick red** saturated link (stage 4 min-cut) · "
     "**dashed orange** single point of failure · "
     "**solid orange** the stage 5 routed path · "
-    "pin tooltips carry each tower's tier, cost and capacity.")
+    "**coloured ring** the tower's stage 8 frequency channel · "
+    "**dotted black + numbered badges** the stage 9 crew round, in visit order · "
+    "pin tooltips carry each tower's tier, cost, capacity and channel.")
 
 # ---- stage 3 resilience ----
 st.subheader("Stage 3: backbone resilience (single points of failure)")
@@ -308,6 +383,61 @@ st.caption("The exchange must sit at a tower, so 1-median and 1-center are solva
            "enumerating the k candidates - unlike general k-median, which is NP-hard. The original "
            "`centroid` rule ignores the road network, which is why it can lose on both measures.")
 
+# ---- stage 8: channel assignment ----
+st.subheader("Stage 8: frequency channels (graph colouring)")
+_smart = r["channels"]["dsatur"]
+_naive, _exact = r["channels"]["naive"], r["channels"]["exact"]
+_greedy_build = r["channels"]["greedy_build"]
+st.caption(
+    "Two towers whose coverage overlaps cannot share a channel, so assigning channels is "
+    "**graph colouring** on the interference graph - NP-complete for three colours or more "
+    f"(Karp 1972). Interference model in use: **{r['interference']}**.")
+g1, g2, g3, g4 = st.columns(4)
+g1.metric("Channels needed", _smart["channels"],
+          f"{_smart['licence_cost']:.0f} k$ licence", delta_color="off")
+g2.metric("Unavoidable (omega)", _smart["omega"],
+          "largest all-overlapping set", delta_color="off")
+g3.metric("Naive order", _naive["channels"],
+          f"{_naive['channels'] - _smart['channels']:+d} vs DSATUR", delta_color="off")
+g4.metric("Exhaustive search", _exact["channels"],
+          f"{_exact['nodes']} nodes explored", delta_color="off")
+
+if _smart["violations"]:
+    st.error(f"The colouring is not proper: {_smart['violations']}. This is an auditor failure, "
+             "not a planning result.")
+if not _smart["feasible"]:
+    # st.warning, not st.error: needing more spectrum than you hold is a real planning OUTCOME
+    # that the operator has to decide about, not a fault in the app. st.error stays reserved for
+    # "this should be impossible" - the auditor check above - which is also what lets
+    # test_no_streamlit_exceptions_anywhere keep meaning something.
+    st.warning(f"**Infeasible on this band.** The plan needs {_smart['channels']} channels but only "
+             f"{_smart['available']} non-overlapping ones are licensed (2.4 GHz has just three: "
+             "1, 6 and 11). The real choices are to licence 5 GHz, re-site a tower, or accept "
+             "interference - all decisions a planner should be told it has to make.")
+elif _smart["certified_optimal"]:
+    st.success(
+        "**Provably optimal, without searching.** Towers "
+        + ", ".join(f"T{t}" for t in _smart["clique"])
+        + f" all overlap one another, so at least {_smart['omega']} channels are unavoidable - and "
+        f"this plan uses {_smart['channels']}. The lower bound and the greedy answer meet, which "
+        "is a certificate no amount of search could improve on.")
+else:
+    st.info(f"Best found: {_smart['channels']} channels against a lower bound of "
+            f"{_smart['omega']}, so up to {_smart['channels'] - _smart['omega']} may be removable.")
+
+st.table([{"tower": f"T{k}", "tier": C[s]["tier"], "channel": _smart["colouring"][k] + 1,
+           "interferes with": ", ".join(f"T{j}" for j in sorted(_smart["adjacency"][k])) or "nobody",
+           "customers": r["cust"][k]}
+          for k, s in enumerate(r["sites"])])
+st.caption(md(
+    f"{CH.describe(_smart)} Bounds: omega = {_smart['omega']} <= chi <= Brooks "
+    f"{_smart['brooks_bound']} <= Delta+1 = {_smart['max_degree'] + 1}. "
+    f"The plan stage 1 rejected - greedy's {_greedy_build['towers']} towers rather than "
+    f"{_smart['towers']} - needs {_greedy_build['channels']} channels "
+    f"({_greedy_build['licence_cost']:.0f} k$), so the cheaper build is usually the one that "
+    "needs less spectrum too. E7 measures that at 0.500 channels +/- 0.284 over 20 plans. "
+    "Nothing here changes a build decision; it prices and validates one."))
+
 # ---- stage 7: disruption and recovery ----
 st.subheader("Stage 7: disruption and recovery")
 _healthy, _damage = r["healthy_score"], r["damage_score"]
@@ -353,14 +483,72 @@ else:
     _best = min((p for p in r["plans"].values() if "error" not in p),
                 key=lambda p: p["total_cost"], default=None)
     if _best is not None:
-        st.caption(
+        st.caption(md(
             f"Total cost = unserved Mbps x {P_SHORTAGE} k$ + what the actions cost, so every "
             f"strategy is scored by one number. Cheapest here: **{_best['strategy']}** at "
             f"{_best['total_cost']:.1f} k$ against {r['plans']['none']['total_cost']:.1f} k$ for "
             f"doing nothing. `exact` enumerates every subset of candidate actions (2^k flow "
             f"solves) and is the reference `greedy` is measured against; it refuses to run rather "
             f"than truncate its candidate pool. Every plan is re-derived from scratch by an "
-            f"independent auditor - the `audit` column is that check, not the strategy's own word.")
+            f"independent auditor - the `audit` column is that check, not the strategy's own word."))
+
+# ---- stage 9: crew dispatch ----
+st.subheader("Stage 9: crew dispatch — the shortest tour is not the fastest recovery")
+_cr = r["crew"]
+st.caption(
+    f"One van leaves the exchange (T{_cr['depot']}), visits every stop the **{_cr['mode']}** round "
+    "requires and returns. Minimising the drive is the TRAVELLING SALESMAN problem; minimising how "
+    "long customers are offline is the TRAVELLING REPAIRMAN problem. Both are NP-hard, and they do "
+    "not have the same answer.")
+if _cr["n_stops"] <= 1:
+    st.info(CR.describe(_cr))
+else:
+    _labels = [("nearest_neighbour", "nearest neighbour", "O(n^2) greedy", "none"),
+               ("two_opt", "2-opt local search", "O(n^2) per pass", "none"),
+               ("mst_double", "MST doubling", "O(n^2)", "<= 2x optimal"),
+               ("shortest", "Held-Karp (min distance)", "O(2^n n^2)", "exact"),
+               ("min_downtime", "travelling repairman (min downtime)", "O(2^n n^2)", "exact")]
+    _rows = []
+    for _key, _name, _cost, _guar in _labels:
+        _e = _cr.get(_key)
+        if not _e:
+            continue
+        _rows.append({"solver": _name, "complexity": _cost, "guarantee": _guar,
+                      "tour km": round(_e["metres"] / 1000, 2),
+                      "customer-hours lost": round(_e["customer_hours"]),
+                      "visit order": " -> ".join(f"T{t}" for t in _e["tour"])})
+    st.table(_rows)
+
+    if _cr["exact_available"]:
+        _short, _quick = _cr["shortest"], _cr["min_downtime"]
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Shortest tour", f"{_short['metres'] / 1000:.2f} km",
+                  f"{round(_short['customer_hours']):,} cust-hours", delta_color="off")
+        k2.metric("Downtime-optimal", f"{_quick['metres'] / 1000:.2f} km",
+                  f"{round(_quick['customer_hours']):,} cust-hours", delta_color="off")
+        k3.metric("Cost of the wrong metric", f"{_cr['downtime_penalty_pct']:.0f}%",
+                  f"for {_cr['detour_pct']:.0f}% less driving", delta_color="off")
+        if _cr["objectives_agree"]:
+            st.info("On this round the two objectives happen to pick the same tour. E8 found that "
+                    "on 0 of 20 plans, so do not read it as the general case.")
+        else:
+            st.warning(
+                f"**Driving the shortest route costs customers "
+                f"{_cr['downtime_penalty_pct']:.0f}% more downtime.** Same stops, same roads, "
+                f"different objective: the repairman order reaches the busiest towers earlier and "
+                f"accepts {_cr['detour_pct']:.0f}% more driving to do it. E8 measures this at "
+                "15.0% +/- 7.3 over 20 plans, with the two optima never once agreeing.")
+    else:
+        st.info(f"{_cr['n_stops']} stops is past the exact ceiling of "
+                f"{_cr['max_exact_stops']}, so Held-Karp and the repairman solver refuse to run "
+                "rather than solve a truncated instance and call it exact. The heuristics above "
+                "still bound the answer; nothing here proves it optimal.")
+    st.caption(CR.describe(_cr) +
+               " The MST 2-approximation is the only heuristic with a proof attached, and it needs "
+               "the triangle inequality - which holds because the matrix holds shortest ROAD "
+               "distances, asserted by a test rather than assumed. E9 measured it at 1.146x "
+               "optimal on average against its 2.000 ceiling, and found 2-opt matched the exact "
+               "tour on all 20 plans.")
 
 # ---- stage 4 ----
 st.subheader("Stage 4: bottleneck (min-cut)")

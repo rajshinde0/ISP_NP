@@ -32,6 +32,9 @@ Candidates store graph node, tier, cost and coverage mask; demand stores graph n
 | 4 | Joint assignment and delivery | Edmonds-Karp maximum flow and minimum cut |
 | 5 | Road routing | Dijkstra and scaled-heuristic `A*` |
 | 6 | Interactive results | Streamlit and Folium |
+| 7 | Disruption and recovery | Discrete action choice (NP-hard) plus exact min-cost flow |
+| 8 | Frequency channels | Interference graph colouring: first-fit, DSATUR, clique bound, exact backtracking |
+| 9 | Crew dispatch | TSP and travelling repairman: nearest neighbour, 2-opt, MST doubling, Held-Karp |
 
 Nearest-tower assignment supplies provisional loads for equipment sizing. Capacity-only flow gives an access upper bound and the loads used by the chosen exchange rule. The final delivery network then chooses assignments that respect the backbone. The exchange remains fixed during that solve.
 
@@ -106,8 +109,19 @@ Both methods run in O((V+E) log V) on this simple graph. A straight-line heurist
 | Exchange enumeration | O(k²) | O(k) |
 | Edmonds-Karp | O(Vf Ef²) | O(Vf+Ef) |
 | Dijkstra and `A*` | O((V+E) log V) | O(V+E) |
+| Min-cost flow (Johnson potentials) | O(F k log k) per unit augmented | O(k+L) |
+| Greedy clique bound | O(k³) | O(k) |
+| DSATUR | O(k²) | O(k²) |
+| Exact colouring | Exponential, bounded below by ω | O(k²) |
+| Nearest neighbour / 2-opt | O(n²) per pass | O(n) |
+| MST doubling (2-approximation) | O(n²) | O(n) |
+| Held-Karp and travelling repairman | O(2ⁿ n²) | O(2ⁿ n) |
 
 The general coverage-mask solver is NP-hard by an identity reduction from SET-COVER with unit costs. Its decision problem is in NP because mask union and cost verification are polynomial. Geometric disc coverage has separate hardness results; the arbitrary-mask reduction alone does not prove hardness of our restricted generator.
+
+Stage 8 is graph colouring, NP-complete for three or more colours, and it stays NP-hard on the unit-disk-like interference graphs this generator produces. It is nevertheless easy here: over 20 plans the clique lower bound ω met DSATUR's answer every time, certifying optimality without search. That is a property of the instances an optimal set cover produces - few, well-separated towers - not of the problem. The measurable effect came from elsewhere: greedy's build needs 0.500 channels ± 0.284 more than the exact build, so the cheaper plan is also the one needing less spectrum.
+
+Stage 9 is the travelling salesman problem over the road-distance closure, which is metric because the entries are shortest road distances; the triangle inequality is asserted by a test rather than assumed, which is what makes the MST-doubling 2-approximation valid. The same round scored by customer-weighted restoration time is the travelling repairman problem, equally NP-hard, and its optimum differs: over 20 plans the two never chose the same tour, and the distance-optimal tour cost 15.0% ± 7.3 more customer-downtime. Both exact solvers refuse above a stop ceiling rather than silently solving a truncated instance.
 
 For integer demand weights, weighted greedy equals replacing a weight-w point with w copies. Chvatal's bound is H(d) times optimal, where d is the largest total demand weight in a candidate set; H(d) <= ln(d)+1. General set-cover logarithmic hardness must not be transferred directly to the geometric family. Weighted disk cover admits constant-factor approximations, including the work of Chan, Grant, Koenemann and Sharpe. Greedy is a simple educational baseline, not claimed best possible for discs.
 
@@ -151,7 +165,7 @@ For 40 random pairs with seed 11, Dijkstra uses 12,013 heap pops and `A*` uses 3
 
 ## 6 Validation and limitations
 
-The suite contains 115 collected cases. Algorithms are checked against NetworkX, exhaustive subsets and independently built flow networks. Regressions cover seed 3, the exchange access limit, conservation, overlapping coverage, minimum-cut equality and mixed distance models. Dashboard checks cover accounting, saved parameters, small graphs, empty demand and timeout language. Export checks cover wrapped lists, numbering restarts and escaped table headers.
+The suite contains 271 collected cases. Stages 8 and 9 add brute-force oracles over every permutation and every colouring, published chromatic numbers, and approximation bounds asserted rather than cited; each new module was mutation-tested by injecting deliberate bugs one at a time. Algorithms are checked against NetworkX, exhaustive subsets and independently built flow networks. Regressions cover seed 3, the exchange access limit, conservation, overlapping coverage, minimum-cut equality and mixed distance models. Dashboard checks cover accounting, saved parameters, small graphs, empty demand and timeout language. Export checks cover wrapped lists, numbering restarts and escaped table headers.
 
 A bounded 1,000 m live OSM fetch was attempted, but the environment proxy refused the geocoding connection. Live fetching remains unverified here. Offline mocks and graph-conversion tests pass. The spatial radius does not guarantee a wall-clock response time. Offline tests cover request arguments, graph flattening and controlled errors. External geocoding and Overpass availability remain separate from offline algorithm correctness.
 

@@ -25,3 +25,15 @@ min-cost assignment beats max-flow assignment by 81158.000 customer-metres +/- 5
 ## E6: does lambda_2 predict damage?
 
 lambda_2 against mean bandwidth lost to one random link cut: Spearman rho = -0.311 over 80 plans - a weak relationship, and negative is the direction the hypothesis predicts. Bridge count against the same loss: rho = +0.329. The simple bridge count is the better predictor here, so lambda_2 earns its place as a description of the backbone rather than as a forecast of damage.
+
+## E7: channel assignment: ordering vs search
+
+The clique bound certified DSATUR's colouring as optimal on 20/20 plans, so on those the exhaustive search could not have improved it and was run only to confirm that. No measurable difference between the naive vertex order and DSATUR over 20 paired runs (+0.100 channels +/- 0.144; the interval includes 0, which is not evidence they are the same - only that this sample cannot tell them apart). No measurable difference between DSATUR and exhaustive search over 20 paired runs (+0.000 channels +/- 0.000; the interval includes 0, which is not evidence they are the same - only that this sample cannot tell them apart). Neither the ordering heuristic nor the search is what matters here: the interference graphs are small, because the stage-1 optimum builds few well-separated towers. What does matter is WHICH PLAN is coloured. the exact build beats the greedy build by 0.500 channels +/- 0.284 over 20 paired runs (won 9, lost 0, tied 11); the interval excludes 0. The two interference models disagreed on the channel count 6/20 times, so the modelling choice moves the answer more often than the algorithm choice does. 4/20 plans needed more channels than are licensed.
+
+## E8: does the shortest tour restore service fastest?
+
+The two objectives chose the same tour on 0/20 rounds. the downtime-optimal order beats the shortest tour by 359.405 customer-hours +/- 159.593 over 20 paired runs (won 20, lost 0, tied 0); the interval excludes 0. In relative terms the shortest tour costs 15.0% (+/-7.3) more customer-downtime. the shortest tour beats the downtime-optimal order by 3.795 km +/- 1.231 over 20 paired runs (won 19, lost 0, tied 1); the interval excludes 0. So the dispatcher's metric and the customer's are not the same metric, and optimising the first is paid for by the second.
+
+## E9: tour heuristics vs the exact tour
+
+the exact tour beats nearest neighbour by 0.986 km +/- 0.717 over 20 paired runs (won 9, lost 0, tied 11); the interval excludes 0. No measurable difference between 2-opt and the exact tour over 20 paired runs (+0.000 km +/- 0.000; the interval includes 0, which is not evidence they are the same - only that this sample cannot tell them apart). The MST 2-approximation came in at 1.146x optimal on average and 1.311x at worst, against a proven ceiling of 2.000 - so the guarantee is real but loose on these instances.

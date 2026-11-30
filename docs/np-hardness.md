@@ -194,7 +194,62 @@ demo to land.
 
 ---
 
-## 8. Summary for the report
+## 8. Stage 8: channel assignment is graph colouring
+
+Build the **interference graph** $H$ on the towers actually built: an edge $\{i,j\}$ whenever
+towers $i$ and $j$ have overlapping coverage, because then some point hears both and they cannot
+share a frequency. A legal channel assignment is exactly a **proper colouring** of $H$, and the
+minimum number of channels is the **chromatic number** $\chi(H)$.
+
+Deciding $\chi(H) \le k$ is NP-complete for every fixed $k \ge 3$ (Karp 1972); for $k = 2$ it is
+in P, since 2-colourability is bipartiteness and a BFS settles it.
+
+**Does the hardness survive our geometry?** As in §4, the instances are not adversarial: the
+interference graph of a set of discs in the plane is a *unit-disk-like* graph, not an arbitrary
+one. Colouring remains NP-hard for unit disk graphs (Clark, Colbourn and Johnson 1990), so the
+general hardness does carry over. But hardness in the worst case says nothing about our instances,
+and E7 found they are easy: the clique bound $\omega(H) \le \chi(H)$ met DSATUR's answer on
+20 plans out of 20, certifying optimality without any search. That is a property of networks whose
+towers an optimal set cover has already spread out, not a property of the problem.
+
+**Bounds used.** $\omega(H) \le \chi(H) \le \Delta(H) + 1$ always, and by **Brooks' theorem**
+(1941) $\chi(H) \le \Delta(H)$ unless a component is complete or an odd cycle. Greedy first-fit
+attains $\Delta + 1$; DSATUR usually does much better but is **not** optimal in general, and does
+**not** dominate first-fit - both facts are pinned by counterexamples in `tests/test_spectrum.py`.
+
+## 9. Stage 9: two NP-hard objectives over the same tour
+
+The crew round is the **travelling salesman problem** over the road-distance closure. TSP is
+NP-hard (Karp 1972), and metric TSP admits no polynomial approximation better than $123/122$
+unless P = NP (Karpinski, Lampis and Schmied 2015).
+
+Our distance matrix is **metric** - the entries are shortest road distances, so the triangle
+inequality holds by construction and is checked by a test rather than assumed. That makes the
+classical **2-approximation** valid: a preorder walk of the MST traverses each tree edge at most
+twice and shortcuts legally, giving $\mathrm{tour} \le 2 \cdot \mathrm{MST} \le 2 \cdot
+\mathrm{OPT}$, the last step because deleting an edge from the optimal tour leaves a spanning
+tree. Christofides' $3/2$ is **out of scope**: it needs a minimum-weight perfect matching on the
+odd-degree vertices, which is a project in itself.
+
+Exactly, Held-Karp solves TSP by dynamic programming over subsets in $O(2^n n^2)$ time and
+$O(2^n n)$ space - exponential, but a decisive improvement on the $O(n!)$ of enumerating tours.
+
+**The second objective.** Minimising total distance is not what customers experience. Weighting
+each stop's restoration time by the customers waiting on it gives the **travelling repairman**
+(minimum latency) problem, which is also NP-hard, and which has a *different* optimum.
+
+It yields to the same subset DP for a reason worth stating: the extra cost of one more leg is
+$(\text{drive} + \text{on-site}) \times (\text{weight still waiting})$, and the weight still
+waiting depends only on the *set* already served - which is the DP's mask. So time never has to
+enter the state, and the recurrence stays $O(2^n n^2)$.
+
+E8 measured the gap between the two optima on 20 plans: they never once chose the same tour, and
+the distance-optimal tour cost **15.0% +/- 7.3** more customer-downtime. Optimising the wrong one
+of two NP-hard objectives is not a rounding error.
+
+---
+
+## 10. Summary for the report
 
 1. Stage 1 is min-cost set cover: **NP-hard** by reduction from SET-COVER, and still NP-hard
    restricted to the disc-coverage instances we actually generate.
@@ -203,7 +258,14 @@ demo to land.
    feasibility cuts and a fractional lower bound makes it practical to $m = 40$ here — cutting
    the search tree by up to **45,562×** against the same recursion unpruned.
 4. Greedy guarantees $H(d) \le \ln d + 1$ times optimal for integer demand weights. Geometric algorithms can improve on the general bound.
-5. Every other stage is genuinely polynomial, except stage 2's knapsack, which is
+5. Stage 8 is graph colouring: **NP-complete** for $k \ge 3$ colours, and still NP-hard on
+   the unit-disk-like interference graphs we generate - but easy in practice here, because the
+   clique lower bound certified the greedy answer as optimal on 20 of 20 plans.
+6. Stage 9 is TSP, **NP-hard**, with a metric 2-approximation available because road distances
+   satisfy the triangle inequality; the same round under the customer-weighted objective is the
+   equally NP-hard **travelling repairman** problem, whose optimum differs - measured at 15.0%
+   +/- 7.3 more downtime for the distance-optimal tour.
+7. Every other stage is genuinely polynomial, except stage 2's knapsack, which is
    *pseudo*-polynomial and fast only because the budget is a small number.
 
 ---
@@ -223,5 +285,17 @@ stand on their own, but page and edition details are not checked here.
   45(4).
 - I. Dinur, D. Steurer (2014). *Analytical Approach to Parallel Repetition.* STOC. — $\ln n$
   hardness under P ≠ NP.
+- D. Brélaz (1979). *New methods to color the vertices of a graph.* Communications of the ACM
+  22(4). — DSATUR.
+- R. L. Brooks (1941). *On colouring the nodes of a network.* Mathematical Proceedings of the
+  Cambridge Philosophical Society 37(2). — $\chi \le \Delta$ with two exceptions.
+- B. N. Clark, C. J. Colbourn, D. S. Johnson (1990). *Unit disk graphs.* Discrete Mathematics
+  86(1–3). — colouring unit disk graphs is NP-hard.
+- R. Bellman (1962). *Dynamic Programming Treatment of the Travelling Salesman Problem.* Journal
+  of the ACM 9(1). — the $O(2^n n^2)$ subset DP, independently Held and Karp (1962).
+- M. Karpinski, M. Lampis, R. Schmied (2015). *New inapproximability bounds for TSP.* Journal of
+  Computer and System Sciences 81(8). — the $123/122$ metric-TSP threshold.
+- A. Blum, P. Chalasani, D. Coppersmith, B. Pulleyblank, P. Raghavan, M. Sudan (1994). *The
+  minimum latency problem.* STOC. — the travelling repairman objective.
 - T. H. Cormen, C. E. Leiserson, R. L. Rivest, C. Stein. *Introduction to Algorithms* — greedy
-  set cover, Edmonds–Karp, Prim, Dijkstra, knapsack DP.
+  set cover, Edmonds–Karp, Prim, Dijkstra, knapsack DP, MST-doubling for metric TSP.

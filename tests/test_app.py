@@ -167,3 +167,58 @@ def test_spectral_panel_renders_beside_the_bridge_report(planned):
 def test_no_streamlit_exceptions_anywhere(planned):
     assert not planned.exception
     assert len(planned.error) == 0, [str(e.value) for e in planned.error]
+
+
+def test_stage_8_channel_panel_renders(planned):
+    """Stage 8 must show the channel count, the lower bound that certifies it, and a per-tower
+    assignment - and the assignment must be a proper colouring, since an improper one would still
+    render perfectly happily."""
+    headers = [str(h.value) for h in planned.subheader]
+    assert any("Stage 8" in h for h in headers), headers
+    labels = [str(m.label) for m in planned.metric]
+    for expected in ("Channels needed", "Unavoidable", "Naive order", "Exhaustive search"):
+        assert any(expected in l for l in labels), f"missing stage 8 metric: {expected}"
+    needed = next(m for m in planned.metric if "Channels needed" in str(m.label))
+    omega = next(m for m in planned.metric if "Unavoidable" in str(m.label))
+    exhaustive = next(m for m in planned.metric if "Exhaustive search" in str(m.label))
+    assert int(str(omega.value)) <= int(str(needed.value)), "chi below its own lower bound"
+    assert int(str(exhaustive.value)) <= int(str(needed.value)), \
+        "the exhaustive search returned more channels than DSATUR"
+
+
+def test_stage_8_colouring_shown_is_proper(planned):
+    """Read the channel assignment back out of the session and re-check it against the
+    interference graph, rather than trusting the number in the metric tile."""
+    import spectrum as CH
+    r = planned.session_state["r"]
+    plan = r["channels"]["dsatur"]
+    assert CH.verify_colouring(plan["adjacency"], plan["colouring"]) == [], \
+        "the dashboard is displaying an improper channel assignment"
+    assert plan["channels"] == max(plan["colouring"]) + 1
+
+
+def test_stage_9_crew_panel_compares_both_objectives(planned):
+    """The whole point of the stage is that distance and downtime disagree, so both numbers have
+    to be on screen."""
+    headers = [str(h.value) for h in planned.subheader]
+    assert any("Stage 9" in h for h in headers), headers
+    r = planned.session_state["r"]
+    crew = r["crew"]
+    if crew["n_stops"] <= 1:
+        import pytest
+        pytest.skip("this scenario leaves nothing for the crew to visit")
+    labels = [str(m.label) for m in planned.metric]
+    for expected in ("Shortest tour", "Downtime-optimal", "Cost of the wrong metric"):
+        assert any(expected in l for l in labels), f"missing stage 9 metric: {expected}"
+    short, quick = crew["shortest"], crew["min_downtime"]
+    assert short["metres"] <= quick["metres"] + 1e-6, "the exact tour is not the shortest one"
+    assert quick["customer_hours"] <= short["customer_hours"] + 1e-6, \
+        "the repairman order is not the lowest-downtime one"
+
+
+def test_stage_8_and_9_controls_exist():
+    at = AppTest.from_file("app.py", default_timeout=300)
+    at.run()
+    labels = [str(rd.label) for rd in at.radio]
+    assert any("Interference model" in l for l in labels), labels
+    assert any("Crew round" in l for l in labels), labels

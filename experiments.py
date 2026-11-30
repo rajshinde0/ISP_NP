@@ -18,10 +18,17 @@ statistics) and a chart into experiments/:
     E4  exchange siting: median vs center vs centroid, on bandwidth delivered
     E5  min-cost vs max-flow assignment, on total customer-distance
     E6  does lambda_2 predict damage under random link failure?
+    E7  channel assignment: naive order vs DSATUR vs exhaustive search
+    E8  does the shortest repair tour minimise customer downtime?
+    E9  tour heuristics against the exact tour, and against the 2-approximation bound
 
 E6 is a genuine research question with no guaranteed answer, deliberately in the spirit of the
 project it borrows from - whose own central hypothesis came back unsupported, and whose report
 says so. A null result here is a finding, not a failure.
+
+E7 and E8 both came back against the reasoning that motivated them. E7 finds the exhaustive
+search buys nothing a lower bound had not already proved, and E8 finds that the objective the
+dispatcher optimises is not the one the customer feels. Both are reported as measured.
 
     python experiments.py              # all of them
     python experiments.py E1 E6        # a subset
@@ -35,9 +42,11 @@ import random
 import sys
 import time
 
+import dispatch as X
 import planner as P
 import resilience as R
 import spectral as S
+import spectrum as SP
 
 # Two-sided 95% critical values of Student's t, by degrees of freedom. Beyond 30 the normal
 # value is close enough that the table stops earning its place.
@@ -136,8 +145,8 @@ def _plan(G, seed, n_demand=60, n_cand=20, mbps=5, extra=2, redundancy="bridges"
     xy = [(G.nodes[t]["x"], G.nodes[t]["y"]) for t in towers]
     exch = P.choose_exchange(dm, "median", load=loads, xy=xy)
     return dict(D=D, C=C, dropped=dropped, ex=ex, gr=gr, sites=sites, towers=towers, caps=caps,
-                spends=spends, loads=loads, edges=edges, cable=cable, dm=dm, xy=xy, exch=exch,
-                mbps=mbps)
+                spends=spends, loads=loads, nearest=nearest, edges=edges, cable=cable, dm=dm,
+                xy=xy, exch=exch, mbps=mbps)
 
 
 # ---------------- the experiments ----------------
@@ -350,6 +359,187 @@ def _spearman(xs, ys):
     return num / den if den else 0.0
 
 
+# ---------------- stages 8 and 9 ----------------
+# Ceiling on the size of a crew round, so both exact solvers can run twice per seed inside
+# MAX_EXACT_STOPS. In practice the rounds come out at 4-10 stops rather than always 10, because
+# the stage-1 OPTIMUM builds few towers: a high-tier site covers 1800 m, so five to nine of them
+# cover the map and there is simply nothing more to visit. Measured, not assumed - at n_cand 20,
+# 26 and 30 the exact cover still built only 5-9 towers.
+#
+# So these experiments measure rounds of 4-10 stops and claim nothing about twenty-stop ones.
+ROUND_STOPS = 10
+
+
+def _busiest_round(pl, n_stops=ROUND_STOPS):
+    """The exchange plus the busiest towers, and the distance submatrix over them.
+
+    Picking by customer load rather than at random is what a dispatcher would actually do, and it
+    keeps the weights in the downtime objective spread out - a round of uniformly tiny towers
+    would make the two objectives agree for an uninteresting reason.
+    """
+    nearest, exch, dm = pl["nearest"], pl["exch"], pl["dm"]
+    k = len(pl["towers"])
+    n_stops = max(2, min(n_stops, k))
+    others = sorted((v for v in range(k) if v != exch),
+                    key=lambda v: (-nearest[v], v))[:n_stops - 1]
+    stops = [exch] + sorted(others)
+    sub = [[dm[a][b] for b in stops] for a in stops]
+    return stops, sub, [nearest[s] for s in stops]
+
+
+def e7_channel_assignment(G, runs, progress):
+    """Stage 8: what actually decides how much spectrum a plan needs?
+
+    Three colouring strategies on the identical interference graph; the same graph rebuilt under
+    the other interference model; and - the comparison that turned out to carry the result - the
+    same colouring applied to the plan stage 1 REJECTED.
+
+    The algorithm comparisons came back null, and that is the honest headline for them: with the
+    stage-1 optimum building only 4-10 well-separated towers, the clique bound settles the
+    chromatic number every time and there is nothing for a search to find. The spectrum bill is
+    decided by the build, not by the colourer.
+    """
+    rows = []
+    for seed in range(runs):
+        pl = _plan(G, seed)
+        args = (G, pl["C"], pl["sites"])
+        naive = SP.channel_plan(*args, strategy="naive")
+        smart = SP.channel_plan(*args, strategy="dsatur")
+        exact = SP.channel_plan(*args, strategy="exact")
+        shared = SP.channel_plan(*args, model="shared_customer", strategy="dsatur")
+        # The same question asked of the plan stage 1 REJECTED. Greedy buys more towers, which
+        # pack closer together, which overlap more - so the cheaper build may also be the one
+        # needing less spectrum. Nothing in stage 1 or stage 8 alone can see that.
+        greedy_plan = SP.channel_plan(G, pl["C"], pl["gr"]["sites"], strategy="dsatur")
+        rows.append({"seed": seed, "towers": smart["towers"],
+                     "greedy_towers": greedy_plan["towers"],
+                     "greedy_plan_channels": greedy_plan["channels"],
+                     "greedy_plan_licence_kd": greedy_plan["licence_cost"],
+                     "interference_links": len(smart["links"]),
+                     "omega": smart["omega"],
+                     "naive_channels": naive["channels"],
+                     "dsatur_channels": smart["channels"],
+                     "exact_channels": exact["channels"],
+                     "dsatur_certified": int(smart["certified_optimal"]),
+                     "exact_nodes": exact["nodes"],
+                     "shared_model_channels": shared["channels"],
+                     "shared_model_links": len(shared["links"]),
+                     "naive_licence_kd": naive["licence_cost"],
+                     "dsatur_licence_kd": smart["licence_cost"],
+                     "feasible": int(smart["feasible"])})
+        progress(seed + 1, runs)
+    order = paired_compare([r["naive_channels"] for r in rows],
+                           [r["dsatur_channels"] for r in rows])
+    search = paired_compare([r["dsatur_channels"] for r in rows],
+                            [r["exact_channels"] for r in rows])
+    build = paired_compare([r["greedy_plan_channels"] for r in rows],
+                           [r["dsatur_channels"] for r in rows])
+    certified = sum(r["dsatur_certified"] for r in rows)
+    models_differ = sum(r["shared_model_channels"] != r["dsatur_channels"] for r in rows)
+    infeasible = sum(1 - r["feasible"] for r in rows)
+    text = (f"The clique bound certified DSATUR's colouring as optimal on {certified}/{len(rows)} "
+            f"plans, so on those the exhaustive search could not have improved it and was run "
+            f"only to confirm that. "
+            + verdict(order, "the naive vertex order", "DSATUR", "channels") + " "
+            + verdict(search, "DSATUR", "exhaustive search", "channels")
+            + " Neither the ordering heuristic nor the search is what matters here: the "
+              "interference graphs are small, because the stage-1 optimum builds few "
+              "well-separated towers. What does matter is WHICH PLAN is coloured. "
+            + verdict(build, "the greedy build", "the exact build", "channels")
+            + f" The two interference models disagreed on the channel count "
+              f"{models_differ}/{len(rows)} times, so the modelling choice moves the answer more "
+              f"often than the algorithm choice does. {infeasible}/{len(rows)} plans needed more "
+              f"channels than are licensed.")
+    return rows, {"naive_minus_dsatur_channels": order,
+                  "dsatur_minus_exact_channels": search,
+                  "greedy_build_minus_exact_build_channels": build,
+                  "omega": summarize([r["omega"] for r in rows]),
+                  "dsatur_channels": summarize([r["dsatur_channels"] for r in rows]),
+                  "greedy_plan_channels": summarize([r["greedy_plan_channels"] for r in rows]),
+                  "exact_search_nodes": summarize([r["exact_nodes"] for r in rows]),
+                  "certified_optimal_rate": certified / max(1, len(rows)),
+                  "interference_model_disagreement_rate": models_differ / max(1, len(rows))}, text
+
+
+def e8_shortest_vs_fastest_recovery(G, runs, progress):
+    """Stage 9, and the question the stage exists for: is the shortest crew tour the one that gets
+    customers back fastest?
+
+    Both tours are solved EXACTLY on the identical round, so neither answer is a heuristic's and
+    the comparison is between two objectives rather than between two solvers. Downtime is in
+    customer-hours: each stop's restoration time weighted by the customers waiting on it.
+    """
+    rows = []
+    for seed in range(runs):
+        pl = _plan(G, seed)
+        stops, sub, w = _busiest_round(pl)
+        short, _ = X.held_karp(sub, 0)
+        quick, _ = X.repairman_exact(sub, w, 0)
+        rows.append({"seed": seed, "stops": len(stops),
+                     "shortest_km": X.tour_cost(sub, short) / 1000.0,
+                     "downtime_optimal_km": X.tour_cost(sub, quick) / 1000.0,
+                     "shortest_customer_hours": X.downtime(sub, w, short),
+                     "downtime_optimal_customer_hours": X.downtime(sub, w, quick),
+                     "same_tour": int(short == quick),
+                     "customers_on_round": sum(w)})
+        progress(seed + 1, runs)
+    harm = paired_compare([r["shortest_customer_hours"] for r in rows],
+                          [r["downtime_optimal_customer_hours"] for r in rows])
+    detour = paired_compare([r["downtime_optimal_km"] for r in rows],
+                            [r["shortest_km"] for r in rows])
+    same = sum(r["same_tour"] for r in rows)
+    pct = summarize([100 * (r["shortest_customer_hours"] - r["downtime_optimal_customer_hours"])
+                     / r["downtime_optimal_customer_hours"] for r in rows])
+    text = (f"The two objectives chose the same tour on {same}/{len(rows)} rounds. "
+            + verdict(harm, "the shortest tour", "the downtime-optimal order", "customer-hours")
+            + f" In relative terms the shortest tour costs {pct['mean']:.1f}% "
+              f"(+/-{pct['ci95']:.1f}) more customer-downtime. "
+            + verdict(detour, "the downtime-optimal order", "the shortest tour", "km")
+            + " So the dispatcher's metric and the customer's are not the same metric, and "
+              "optimising the first is paid for by the second.")
+    return rows, {"shortest_minus_optimal_customer_hours": harm,
+                  "optimal_minus_shortest_km": detour,
+                  "downtime_penalty_pct": pct,
+                  "same_tour_rate": same / max(1, len(rows))}, text
+
+
+def e9_tour_heuristics(G, runs, progress):
+    """Stage 9: what do the tour heuristics actually cost, and is the 2-approximation bound tight?
+
+    mst_double is the only solver here with a guarantee attached, so the interesting number is not
+    whether it holds - it must - but how much slack there is between the guarantee and reality.
+    """
+    rows = []
+    for seed in range(runs):
+        pl = _plan(G, seed)
+        stops, sub, w = _busiest_round(pl)
+        exact, opt = X.held_karp(sub, 0)
+        nn = X.nearest_neighbour(sub, 0)
+        two = X.two_opt(nn, sub)
+        mst = X.mst_double(sub, 0)
+        nn_km, two_km = X.tour_cost(sub, nn) / 1000.0, X.tour_cost(sub, two) / 1000.0
+        mst_km, opt_km = X.tour_cost(sub, mst) / 1000.0, opt / 1000.0
+        rows.append({"seed": seed, "stops": len(stops), "exact_km": opt_km,
+                     "nearest_neighbour_km": nn_km, "two_opt_km": two_km, "mst_double_km": mst_km,
+                     "nn_ratio": nn_km / opt_km, "two_opt_ratio": two_km / opt_km,
+                     "mst_ratio": mst_km / opt_km})
+        progress(seed + 1, runs)
+    nn_cmp = paired_compare([r["nearest_neighbour_km"] for r in rows],
+                            [r["exact_km"] for r in rows])
+    two_cmp = paired_compare([r["two_opt_km"] for r in rows], [r["exact_km"] for r in rows])
+    mst_cmp = paired_compare([r["mst_double_km"] for r in rows], [r["exact_km"] for r in rows])
+    mst_ratio = summarize([r["mst_ratio"] for r in rows])
+    text = (verdict(nn_cmp, "nearest neighbour", "the exact tour", "km") + " "
+            + verdict(two_cmp, "2-opt", "the exact tour", "km") + " "
+            + f"The MST 2-approximation came in at {mst_ratio['mean']:.3f}x optimal on average "
+              f"and {mst_ratio['max']:.3f}x at worst, against a proven ceiling of 2.000 - so the "
+              f"guarantee is real but loose on these instances.")
+    return rows, {"nn_minus_exact_km": nn_cmp, "two_opt_minus_exact_km": two_cmp,
+                  "mst_minus_exact_km": mst_cmp, "mst_ratio": mst_ratio,
+                  "nn_ratio": summarize([r["nn_ratio"] for r in rows]),
+                  "two_opt_ratio": summarize([r["two_opt_ratio"] for r in rows])}, text
+
+
 EXPERIMENTS = {
     "E1": ("greedy vs exact tower selection", e1_greedy_vs_exact),
     "E2": ("recovery strategies on identical disruptions", e2_recovery_strategies),
@@ -357,6 +547,10 @@ EXPERIMENTS = {
     "E4": ("exchange siting on delivered bandwidth", e4_exchange_siting),
     "E5": ("min-cost vs max-flow assignment distance", e5_assignment_distance),
     "E6": ("does lambda_2 predict damage?", e6_does_lambda2_predict_damage),
+    "E7": ("channel assignment: ordering vs search", e7_channel_assignment),
+    "E8": ("does the shortest tour restore service fastest?",
+           e8_shortest_vs_fastest_recovery),
+    "E9": ("tour heuristics vs the exact tour", e9_tour_heuristics),
 }
 
 

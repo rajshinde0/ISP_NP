@@ -108,3 +108,36 @@ SCENARIOS = {
                               {"type": "link_failure", "target": None},
                               {"type": "demand_surge", "target": None, "pct": 50}],
 }
+
+
+# ---------------- stage 8: channel assignment ----------------
+# Non-overlapping channels the operator actually holds. Three is the real 2.4 GHz figure: of the
+# 14 numbered channels only 1, 6 and 11 are far enough apart in frequency not to bleed into each
+# other, so a plan needing four is a plan the operator cannot legally run on this band. When the
+# chromatic number exceeds this the dashboard says INFEASIBLE rather than quietly rounding down -
+# the operator's real choices at that point are to licence 5 GHz, re-site a tower, or accept
+# interference, and all three are decisions a planner should be told it has to make.
+CHANNELS_AVAILABLE = 3
+
+# Spectrum licence, k$ per channel per region. Calibrated against the build side on purpose: at
+# 15 k$ a four-channel plan costs 60 k$ against a six-tower build of ~141 k$, so the channel bill
+# is the same order as the equipment bill. That is what makes minimising it worth an algorithm
+# rather than a footnote; set it to 0.1 and colouring becomes a decoration.
+CHANNEL_LICENCE_COST = 15.0
+
+# ---------------- stage 9: crew dispatch ----------------
+# A maintenance van on mixed city roads, km/h. Converts tour metres into hours, which is what
+# turns a distance into an outage duration customers actually feel.
+CREW_SPEED_KMPH = 30.0
+
+# Hours on site per tower once the crew arrives: climb, inspect or swap, test, sign off. Charged
+# per stop, so it shifts every later arrival time and therefore matters to the downtime objective
+# even though it is identical for every tour.
+REPAIR_HOURS_PER_SITE = 1.5
+
+# Hard ceiling on the exact (Held-Karp) tour search. 2^n * n^2 states: 15 stops is ~7.4 million
+# and runs in a tenth of a second, 20 stops is 419 million and does not finish. Above this the
+# exact solvers RAISE - they must never silently solve a truncated instance and report the answer
+# as exact. resilience._exact already shipped that bug once, taking the first max_actions of a
+# price-sorted list, which made "exhaustive" lose to greedy.
+MAX_EXACT_STOPS = 15

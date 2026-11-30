@@ -115,6 +115,11 @@ Each equipment option is available at most once **per tower**. The same catalogu
 |---|---|
 | [planner.py](planner.py) | Hand-written graph, cover, equipment, assignment, flow and routing algorithms |
 | [interface.py](interface.py) | Shared dictionary types and calibrated constants |
+| [resilience.py](resilience.py) | Stage 7: disruptions, recovery actions, greedy and exact strategies, independent plan auditor |
+| [spectral.py](spectral.py) | Laplacian spectrum: cyclic Jacobi eigensolver, algebraic connectivity, Fiedler cut |
+| [spectrum.py](spectrum.py) | Stage 8: interference graph, first-fit, DSATUR, clique lower bound, exact colouring, colouring auditor |
+| [dispatch.py](dispatch.py) | Stage 9: crew routing - nearest neighbour, 2-opt, MST doubling, Held-Karp, travelling repairman |
+| [experiments.py](experiments.py) | Paired experiments E1-E9 with Student-t 95% confidence intervals |
 | [app.py](app.py) | Streamlit controls, orchestration, state, tables and Folium visualisation |
 | [bench.py](bench.py) | Stage-1 benchmark CLI and shared chart/table functions |
 | [tools/measure_results.py](tools/measure_results.py) | Reproduce network-service and routing comparisons |
@@ -434,6 +439,68 @@ The code also applies a small safety factor `1 - 1e-12`. If no useful ratio exis
 **Teaching example:** Nodes have x-coordinates S=0, A=1, T=2. Stored lengths are S–A=1, A–T=0.1 and S–T=1.5. Unscaled `h(A)=1` makes the route through A appear to cost 2, so early goal settlement can return 1.5 instead of 1.1. A scale near 0.1 restores the lower bound, allowing the 1.1 route to win. The unequal units in this example deliberately model a heuristic/edge-weight mismatch.
 
 `heuristic_scale()` scans the graph each query, avoiding a stale cached scale after edge changes. This adds `O(E)` preparation while preserving the asymptotic shortest-path bound. A lower bound is not an exact grid-route distance; missing roads and turns usually make the actual route longer.
+
+### 5.15 Channel assignment by graph colouring
+
+Two towers whose coverage overlaps cannot broadcast on the same frequency, so the channel plan is
+a proper colouring of the **interference graph**. The graph is built either geometrically
+(`dist < R_i + R_j`, the circles meet at all) or by shared customer (`mask_i & mask_j`, the clash
+is audible to someone); the second is a subset of the first by construction.
+
+Three colourers run on it. **First-fit** walks the vertices in index order and gives each the
+lowest channel no neighbour holds - at most Delta+1 channels, but the order decides everything
+else. **DSATUR** instead always takes the vertex with the most distinctly-coloured neighbours,
+which is the one closest to running out of options. **Exact colouring** backtracks for a proper
+k-colouring, trying k upward from the clique lower bound, with vertices ordered by descending
+degree and symmetry broken by letting a vertex use only colours 0..(highest used so far)+1 -
+without that, every renaming of the same colouring is a separate branch.
+
+The bounds are the interesting part. A clique of mutually-overlapping towers forces one channel
+each, so omega <= chi; DSATUR produces an actual colouring, so chi <= DSATUR. When the two meet
+the greedy answer is **certified optimal with no search performed**, and E7 found that happens on
+20 plans out of 20. Brooks' theorem tightens the upper end: chi <= Delta unless a component is
+complete or an odd cycle.
+
+Two results are pinned as regression tests because they are easy to assume wrongly: DSATUR does
+not dominate first-fit, and DSATUR is not optimal in general. An earlier version of the test
+suite asserted the stronger claim and passed while being wrong.
+
+An independent `verify_colouring` re-derives the conflicts from the graph and the colouring alone,
+the same discipline as stage 7's recovery auditor - a wrong colouring still looks like a
+colouring.
+
+### 5.16 Crew routing under two different objectives
+
+The crew round is a travelling salesman instance over the road-distance closure stage 3 already
+built. Four solvers: nearest neighbour (O(n^2), no guarantee), 2-opt (reverse a segment whenever
+that shortens the closed tour, leaving a 2-optimal tour), MST doubling, and Held-Karp.
+
+**MST doubling** is the only one with a proof. A preorder depth-first walk of the minimum spanning
+tree is the doubled-MST Eulerian circuit with repeat visits shortcut away, so the tour costs at
+most twice the MST, which in turn costs at most the optimal tour - deleting one edge from the
+optimal tour leaves a spanning tree. Shortcutting is only legal under the triangle inequality,
+which holds here because the matrix holds shortest *road* distances; a test asserts it rather than
+assuming it. A breadth-first walk of the same tree has no such proof, and a test distinguishes the
+two because on small instances the breadth-first tour usually still lands under 2x and the bound
+check alone cannot tell them apart.
+
+**Held-Karp** solves the tour exactly by dynamic programming over subsets: dp[mask][i] is the best
+route serving the depot plus `mask` and standing at i, in O(2^n n^2) time and O(2^n n) space.
+
+The second objective is the point of the stage. Distance is what a dispatcher asks for; what
+customers feel is how long *they* were offline, so weighting each stop's restoration time by the
+customers waiting gives the **travelling repairman** problem. It fits the same recurrence for a
+reason worth stating: the extra cost of one more leg is (drive + on-site hours) x (weight still
+waiting), and the weight still waiting is determined by the set already served - the DP's mask. So
+elapsed time never enters the state.
+
+Over 20 plans the two optima never once chose the same tour, and the distance-optimal tour cost
+15.0% +/- 7.3 more customer-downtime, bought with 3.795 km +/- 1.231 less driving.
+
+Both exact solvers raise above `MAX_EXACT_STOPS` rather than truncating the stop list. That is not
+defensiveness for its own sake: `resilience._exact` shipped exactly that bug - it took the first
+`max_actions` of a price-sorted list and reported the answer as exhaustive, which made the exact
+strategy lose to greedy.
 
 ## 6 Complexity and correctness
 
@@ -847,7 +914,7 @@ Heap pops include stale queue entries. `A*` separately records actual expansions
 
 ### 10.4 Test organisation and reference answers
 
-The current suite has **115 collected cases**, including parameterised inputs. The most recent implementation validation in this project session passed all 115. This technical-report task does not claim a new full application-suite run; its checks focus on document consistency and the calculations described here.
+The current suite has **271 collected cases**, including parameterised inputs. The most recent implementation validation in this project session ran 270 passed and 1 skipped (the Word-export test, which skips when the Node `docx` dependency has not been installed). This technical-report task does not claim a new full application-suite run; its checks focus on document consistency and the calculations described here.
 
 | Test area | Representative check | What it establishes |
 |---|---|---|
