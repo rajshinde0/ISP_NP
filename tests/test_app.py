@@ -46,9 +46,12 @@ def test_sidebar_controls_are_all_present():
 def test_planning_renders_the_metric_row(planned):
     values = [str(m.value) for m in planned.metric]
     labels = [str(m.label) for m in planned.metric]
-    assert len(planned.metric) == 5, f"expected 5 metric tiles, got {labels}"
-    for expected in ("Towers built", "Project cost", "Backbone cable", "Bandwidth served",
-                     "Customers covered"):
+    # The headline row is five tiles; later stages add their own (spectral, outage damage), so
+    # assert the five are PRESENT rather than that they are all the page has.
+    headline = ("Towers built", "Project cost", "Backbone cable", "Bandwidth served",
+                "Customers covered")
+    assert sum(any(h in l for h in headline) for l in labels) == 5,         f"expected the five headline tiles, got {labels}"
+    for expected in headline:
         assert any(expected in l for l in labels), f"missing metric: {expected}"
     assert any("k$" in v for v in values)
     assert any("km" in v for v in values)
@@ -146,6 +149,19 @@ def test_redundancy_strategy_control_exists():
     at.run()
     labels = [str(rd.label) for rd in at.radio]
     assert any("Redundancy" in l for l in labels), labels
+
+
+def test_spectral_panel_renders_beside_the_bridge_report(planned):
+    """lambda_2 must appear with the bridge count, since the point is that it keeps grading
+    resilience after Tarjan reports zero."""
+    labels = [str(m.label) for m in planned.metric]
+    assert any("Algebraic connectivity" in l for l in labels), labels
+    assert any("Connected pieces" in l for l in labels)
+    assert any("Fiedler seam" in l for l in labels)
+    lam2 = next(m for m in planned.metric if "Algebraic connectivity" in str(m.label))
+    assert float(str(lam2.value)) > 0, "a connected backbone must have lambda_2 > 0"
+    pieces = next(m for m in planned.metric if "Connected pieces" in str(m.label))
+    assert int(str(pieces.value)) == 1, "the planned backbone should be in one piece"
 
 
 def test_no_streamlit_exceptions_anywhere(planned):

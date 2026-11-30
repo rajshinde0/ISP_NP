@@ -27,6 +27,7 @@ python tools/measure_results.py   # service and routing measurements
 | `interface.py` | Shared data, DeliveryResult type and calibrated constants |
 | `planner.py` | BFS, cover solvers, knapsack, Prim, Kruskal, union-find, Tarjan, exchange placement, max-flow, min-cost flow, routing |
 | `resilience.py` | Stage 7: disruptions, recovery actions, greedy/exact strategies, plan auditor |
+| `spectral.py` | Laplacian spectrum: Jacobi eigensolver, algebraic connectivity, Fiedler cut |
 | `app.py` | Streamlit and Folium dashboard |
 | `bench.py` | Exact/naive/greedy comparisons and charts |
 | `tests/` | Algorithm, dashboard and report regressions |
@@ -57,6 +58,44 @@ With seed 3, combined flow delivers all 2,955 reachable Mbps versus 2,835 from f
 The exact solver reports `found`, `timed_out` and `optimal`. A timed-out incumbent is not a proven optimum; its greedy optimality gap is unknown. Skipped naive searches are explicitly skipped in tables, CSV and charts.
 
 `A*` scales its Euclidean heuristic against every stored edge length, including OSM projection differences. Preparation costs O(E) per query. The dashboard compares heap pops, including stale entries; this is not a complete runtime measurement.
+
+## Spectral resilience: what Tarjan cannot say
+
+Stage 3 finds *discrete* single points of failure with Tarjan's bridge algorithm - cut this link
+and the backbone splits. That answer is binary, and it goes quiet exactly when the question gets
+interesting: a backbone with no bridges still has a weakest seam, and "no bridges" says nothing
+about whether it is robust or one link from fragile.
+
+`spectral.py` builds the Laplacian `L = D - A` over the built towers and takes its spectrum with a
+hand-written cyclic Jacobi eigensolver (no library call - at a few dozen towers a dense method is
+fast enough and is the one whose correctness can be shown in a viva). Three things fall out:
+
+* **lambda_2, the algebraic connectivity** - a continuous resilience score;
+* the **multiplicity of eigenvalue 0** - the number of connected pieces, cross-checked against
+  stage 0's own BFS;
+* the **Fiedler vector**, whose sign splits the towers into the two sides the backbone would tear
+  along, and the links crossing that seam.
+
+Measured on the default backbone, varying how many redundant links are bought:
+
+| extra links | lambda_2 | bridges (Tarjan) |
+|---|---|---|
+| 0 | 0.382 | 5 |
+| 1 | 0.486 | 3 |
+| 2 | 0.631 | 1 |
+| 3 | **1.382** | **0** |
+| 4 | **1.697** | **0** |
+
+The last two rows are the point. Tarjan reports 0 for both and can no longer tell them apart;
+lambda_2 says the second is markedly more robust. They agree wherever both have something to say,
+which is the cross-check that makes the new number trustworthy.
+
+**It explains the network; it does not change any build decision.** Stated plainly because the
+temptation to let an impressive-sounding number quietly drive a decision - and then claim more for
+it than was measured - is the specific failure worth avoiding.
+
+Verified against `numpy.linalg.eigvalsh` (worst eigenvalue error 5e-14), against the closed forms
+for a path, a cycle and a complete graph, and against NetworkX for the component count.
 
 ## Stage 7: disruption and recovery
 

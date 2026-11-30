@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 from streamlit_folium import st_folium
 import planner as P
 import resilience as R
+import spectral as SP
 import bench
 
 st.set_page_config(page_title="ISP Network Planner", layout="wide")
@@ -85,6 +86,7 @@ if run:
     exch_compare = {m: P.choose_exchange(dm, m, load=dem, xy=xy)
                     for m in ("median", "center", "centroid")}
     spof = P.bridges(len(sites), [(i, j) for i, j, _ in edges])
+    spec = SP.spectral_analysis(len(sites), [(i, j) for i, j, _ in edges])
     delivery = P.deliver_customers_flow(G, C, D, sites, caps, edges, exch, mbps)
     flow, cut = delivery["delivered_mbps"], delivery["cut"]
     accounting = {"Unreachable": dropped["weight"] * mbps,
@@ -112,7 +114,7 @@ if run:
                                  spends=spends, dropped=dropped, comps_dropped=comps_dropped,
                                  dem_greedy=dem_greedy, unserved=unserved,
                                  total_demand=total_demand, spof=spof, extra=extra,
-                                 redundancy=redundancy, dm=dm, exch_compare=exch_compare,
+                                 spec=spec, redundancy=redundancy, dm=dm, exch_compare=exch_compare,
                                  exch_mode=exch_mode, delivery=delivery, accounting=accounting,
                                  scenario=scenario, applied=applied, healthy_score=healthy_score,
                                  damage_score=damage_score, plans=plans, damaged=damaged,
@@ -268,6 +270,23 @@ st.caption(f"{len(r['edges'])} links = {len(r['sites']) - 1} spanning-tree links
            f"redundant, placed by the **{r['redundancy']}** rule. A spanning tree alone is all "
            f"bridges by definition, so redundancy is the only thing that removes them. Found with "
            f"Tarjan's DFS low-link algorithm, O(V+E).")
+
+st.caption(
+    "Tarjan answers yes or no: *is* there a link whose loss splits the backbone. The Laplacian "
+    "spectrum grades the same question continuously, and keeps discriminating once redundancy "
+    "has removed every bridge and Tarjan has gone quiet.")
+_sp = r["spec"]
+e1, e2, e3 = st.columns(3)
+e1.metric("Algebraic connectivity λ₂", f"{_sp['algebraic_connectivity']:.3f}",
+          "higher is harder to split", delta_color="off")
+e2.metric("Connected pieces", _sp["components"],
+          "0 eigenvalues = components", delta_color="off")
+e3.metric("Fiedler seam", f"{len(_sp['crossing_links'])} link(s)",
+          ", ".join(f"T{i}-T{j}" for i, j in _sp["crossing_links"]) or "none",
+          delta_color="off")
+st.caption(SP.describe(_sp, bridges=r["spof"]) +
+           " Computed with a hand-written cyclic Jacobi eigensolver on L = D - A over the built "
+           "towers. This **explains** the backbone; it does not change any build decision.")
 
 st.subheader("Stage 3: where to put the exchange")
 _dm = r["dm"]
