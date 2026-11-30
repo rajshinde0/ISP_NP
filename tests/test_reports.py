@@ -18,7 +18,22 @@ def test_html_joins_wrapped_list_items_and_escaped_table_headers():
     assert "<th>|C|</th>" in page
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="Node required for Word converter")
+def _word_converter_available():
+    """Node AND the docx package it needs.
+
+    The original guard checked only for Node. node_modules is gitignored, so a fresh clone has
+    Node on PATH but not the library, and the test FAILED rather than skipping - handing anyone
+    who clones the repo a red suite for a missing optional dependency.
+    """
+    if shutil.which("node") is None:
+        return False
+    probe = subprocess.run(["node", "-e", "require('docx')"], capture_output=True,
+                           cwd=Path(__file__).resolve().parents[1])
+    return probe.returncode == 0
+
+
+@pytest.mark.skipif(not _word_converter_available(),
+                    reason="Word export needs Node and `npm install` (node_modules is not in git)")
 def test_word_preserves_list_items_and_restarts_numbering(artifact_dir):
     src, dst = artifact_dir / "source.md", artifact_dir / "report.docx"
     src.write_text("# Test\n\n1. First\n   continuation\n2. Second\n\nParagraph\n\n"
