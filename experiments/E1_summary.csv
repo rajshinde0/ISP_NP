@@ -1,0 +1,15 @@
+quantity,statistic,value
+gap_pct,n,20
+gap_pct,mean,17.5955
+gap_pct,sd,19.5178
+gap_pct,min,0
+gap_pct,max,62.5765
+gap_pct,ci95,9.13449
+greedy_minus_exact_k$,n,20
+greedy_minus_exact_k$,mean_difference,13.896
+greedy_minus_exact_k$,sd,15.2226
+greedy_minus_exact_k$,ci95,7.12431
+greedy_minus_exact_k$,first_better,0
+greedy_minus_exact_k$,second_better,15
+greedy_minus_exact_k$,ties,5
+greedy_minus_exact_k$,significant,True

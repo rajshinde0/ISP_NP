@@ -1,0 +1,17 @@
+quantity,statistic,value
+spof_difference,n,60
+spof_difference,mean_difference,-0.15
+spof_difference,sd,0.360085
+spof_difference,ci95,0.091114
+spof_difference,first_better,9
+spof_difference,second_better,0
+spof_difference,ties,51
+spof_difference,significant,True
+cable_km_difference,n,60
+cable_km_difference,mean_difference,0.0627141
+cable_km_difference,sd,0.214059
+cable_km_difference,ci95,0.0541644
+cable_km_difference,first_better,0
+cable_km_difference,second_better,9
+cable_km_difference,ties,51
+cable_km_difference,significant,True

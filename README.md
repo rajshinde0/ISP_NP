@@ -28,6 +28,7 @@ python tools/measure_results.py   # service and routing measurements
 | `planner.py` | BFS, cover solvers, knapsack, Prim, Kruskal, union-find, Tarjan, exchange placement, max-flow, min-cost flow, routing |
 | `resilience.py` | Stage 7: disruptions, recovery actions, greedy/exact strategies, plan auditor |
 | `spectral.py` | Laplacian spectrum: Jacobi eigensolver, algebraic connectivity, Fiedler cut |
+| `experiments.py` | Paired experiments with 95% confidence intervals (`python experiments.py`) |
 | `app.py` | Streamlit and Folium dashboard |
 | `bench.py` | Exact/naive/greedy comparisons and charts |
 | `tests/` | Algorithm, dashboard and report regressions |
@@ -136,6 +137,42 @@ total recomputed - and trusts none of the strategy's own numbers. 0 failures acr
 capped the pool at the cheapest few candidates, which quietly left out the tower activations that
 actually restore service and made "exact" about twice as dear as greedy; a truncated exhaustive
 search is not one.
+
+## Experiments: claims that carry their own uncertainty
+
+Most figures in this project started life measured over a handful of seeds and quoted bare -
+"greedy costs 36.2% more", "6 of 6 seeds". Enough to notice an effect, not enough to tell one
+from noise. `experiments.py` replaces that with paired comparisons and 95% confidence intervals:
+both strategies meet the **identical** instance, and the difference is measured per instance
+rather than between two averages.
+
+    An interval that excludes 0 is evidence of a real difference.
+    An interval that includes 0 is not evidence of no difference. It is not evidence.
+
+`python experiments.py` writes `<id>_runs.csv`, `<id>_summary.csv`, a chart and `findings.md`.
+At 20 seeds:
+
+| | Question | Finding |
+|---|---|---|
+| **E1** | greedy vs exact tower selection | exact is **13.90 k$ ± 7.12** cheaper (won 15, tied 5) |
+| **E2** | recovery: none vs greedy vs exact | recovery beats doing nothing by **105.6 k$ ± 19.2**; greedy vs exact **not distinguishable** (+0.36 ± 0.47 over 80 runs) |
+| **E3** | redundancy: bridges vs cheapest | bridge-targeting removes **0.150 ± 0.091** more failure points, for **0.063 km ± 0.054** more cable |
+| **E4** | exchange siting | 1-median delivers **256 Mbps ± 236** more than the centroid rule (won 7, lost 1, tied 12) |
+| **E5** | min-cost vs max-flow assignment | **81,158 ± 55,330** customer-metres shorter, at **identical** service |
+| **E6** | does λ₂ predict damage? | **λ₂ ρ = −0.311; bridge count ρ = +0.329** |
+
+Two of these are worth dwelling on.
+
+**E2 is the most useful engineering result in the project.** Exhaustive recovery costs about 35x
+the flow solves that greedy does, and over 80 paired runs the difference in what they produce is
+**+0.36 k$ ± 0.47** - an interval straddling zero. We cannot measure a benefit. That does not
+prove greedy is optimal; it says that at this scale, on these instances, paying 35x buys nothing
+detectable, which is exactly the kind of statement the earlier bare numbers could not support.
+
+**E6 is a null-ish result and is reported as one.** λ₂ does correlate with damage in the direction
+the theory predicts, but weakly, and the far simpler bridge count predicts it slightly better. So
+λ₂ earns its place as a *description* of the backbone, not a *forecast* of damage - which is
+exactly what the spectral section already claimed, now with evidence rather than assertion.
 
 ## Validation and limitations
 

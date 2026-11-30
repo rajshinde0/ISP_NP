@@ -1,0 +1,15 @@
+quantity,statistic,value
+spearman_lambda2_vs_loss,value,-0.310864
+spearman_bridges_vs_loss,value,0.32938
+lambda2,n,80
+lambda2,mean,0.758583
+lambda2,sd,0.605281
+lambda2,min,0.097887
+lambda2,max,4
+lambda2,ci95,0.132638
+mean_loss_mbps,n,80
+mean_loss_mbps,mean,155.875
+mean_loss_mbps,sd,145.332
+mean_loss_mbps,min,0
+mean_loss_mbps,max,792.5
+mean_loss_mbps,ci95,31.8474
