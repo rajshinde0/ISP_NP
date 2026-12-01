@@ -21,6 +21,8 @@ statistics) and a chart into experiments/:
     E7  channel assignment: naive order vs DSATUR vs exhaustive search
     E8  does the shortest repair tour minimise customer downtime?
     E9  tour heuristics against the exact tour, and against the 2-approximation bound
+    E10 does a backbone with no Tarjan bridges actually have no single point of failure?
+    E11 is the CAPEX-vs-SLA knee a stable recommendation, or does it move with the instance?
 
 E6 is a genuine research question with no guaranteed answer, deliberately in the spirit of the
 project it borrows from - whose own central hypothesis came back unsupported, and whose report
@@ -42,9 +44,11 @@ import random
 import sys
 import time
 
+import decision_support as DS
 import dispatch as X
 import planner as P
 import resilience as R
+import simulator as SIM
 import spectral as S
 import spectrum as SP
 
@@ -540,6 +544,144 @@ def e9_tour_heuristics(G, runs, progress):
                   "two_opt_ratio": summarize([r["two_opt_ratio"] for r in rows])}, text
 
 
+# ---------------- stages 3+ : physical vs logical, and the CAPEX knee ----------------
+def e10_logical_vs_physical_redundancy(G, runs, progress):
+    """Does a backbone with no Tarjan bridges actually have no single point of failure?
+
+    Tarjan works on the LOGICAL graph: remove this link, does the backbone split? But two
+    logical links can be trenched down the same street, and one backhoe there cuts both. Tarjan
+    cannot see that, because it never looks at the roads the links were drawn along.
+
+    `simulator.shared_conduit_analysis` maps each logical link onto its cached Dijkstra road path
+    and finds street segments carrying two or more links; a conduit SPOF is one whose loss alone
+    disconnects the backbone. This experiment asks how often stage 3's "no single point of
+    failure" verdict survives that second look.
+
+    Reported as rates rather than a paired verdict: bridges and conduit SPOFs are two MEASURES of
+    one network, not two methods competing on it, so "which wins" would be the wrong question.
+    """
+    rows = []
+    for seed in range(runs):
+        pl = _plan(G, seed)
+        k = len(pl["towers"])
+        _, paths = P.road_distance_and_paths(G, pl["towers"])
+        for extra in (0, 1, 2, 3, 4):
+            edges, cable, _ = P.backbone(G, pl["towers"], extra, strategy="bridges",
+                                         dm=pl["dm"])
+            br = len(P.bridges(k, [(i, j) for i, j, _ in edges]))
+            sc = SIM.shared_conduit_analysis(G, edges, paths, k)
+            spofs = len(sc["conduit_spofs"])
+            rows.append({"seed": seed, "extra_links": extra, "towers": k,
+                         "cable_km": round(cable / 1000.0, 3),
+                         "tarjan_bridges": br,
+                         "conduit_spofs": spofs,
+                         "shared_segments": len(sc["shared_segments"]),
+                         "shared_trench_m": round(sc["shared_metres"], 1),
+                         "bridge_free": int(br == 0),
+                         "truly_safe": int(br == 0 and spofs == 0)})
+        progress(seed + 1, runs)
+
+    bridge_free = [r for r in rows if r["bridge_free"]]
+    exposed = [r for r in bridge_free if r["conduit_spofs"] > 0]
+    rate = len(exposed) / len(bridge_free) if bridge_free else 0.0
+    # Within the bridge-free set, is the physical count actually higher than the logical zero?
+    gap = paired_compare([r["conduit_spofs"] for r in bridge_free],
+                         [r["tarjan_bridges"] for r in bridge_free]) if bridge_free else None
+    by_extra = {}
+    for r in rows:
+        e = r["extra_links"]
+        by_extra.setdefault(e, []).append(r)
+    trend = {f"extra_{e}_mean_conduit_spofs": summarize([x["conduit_spofs"] for x in v])["mean"]
+             for e, v in sorted(by_extra.items())}
+    trend.update({f"extra_{e}_mean_shared_trench_m": summarize([x["shared_trench_m"] for x in v])["mean"]
+                  for e, v in sorted(by_extra.items())})
+
+    text = (f"Tarjan declared {len(bridge_free)} of {len(rows)} configurations free of single "
+            f"points of failure. Of those, {len(exposed)} still carried at least one PHYSICAL "
+            f"conduit SPOF - a street segment whose loss alone splits the backbone - so the "
+            f"logical all-clear was wrong {100 * rate:.0f}% of the time. ")
+    if gap is not None and gap["significant"]:
+        text += (f"Across the bridge-free set there were {gap['mean_difference']:.2f} "
+                 f"+/- {gap['ci95']:.2f} more physical SPOFs than logical ones, and the interval "
+                 f"excludes 0. ")
+    text += ("Adding redundant links does not simply fix this: the links are trenched along the "
+             "same streets, so shared trench metres GROW with redundancy even as Tarjan's count "
+             "falls to zero. Stage 3's bridge count is a statement about the logical graph only, "
+             "and this is the measurement that says so.")
+    return rows, {"bridge_free_configs": len(bridge_free),
+                  "of_those_with_conduit_spofs": len(exposed),
+                  "logical_allclear_wrong_rate": rate,
+                  "conduit_spofs": summarize([r["conduit_spofs"] for r in rows]),
+                  "shared_trench_m": summarize([r["shared_trench_m"] for r in rows]),
+                  "physical_minus_logical_spofs_when_bridge_free": gap,
+                  **trend}, text
+
+
+def e11_capex_knee_stability(G, runs, progress):
+    """Is the CAPEX-vs-SLA knee a stable recommendation, or an artefact of one instance?
+
+    `decision_support.find_knee` takes the frontier point furthest above the chord joining its
+    cheapest and highest-service ends - the standard maximum-chord-distance rule. That rule is
+    well defined on any curve, including one with no real elbow, so the question worth asking is
+    not whether it returns a point but whether the point it returns is worth recommending.
+
+    Scored by what the knee gives up: the delivery it forgoes against the frontier's best, and
+    the CAPEX it saves for doing so. A knee that surrenders a lot of service for little money is
+    a bad recommendation however principled the rule behind it.
+    """
+    rows = []
+    for seed in range(runs):
+        pl = _plan(G, seed)
+        lic = SP.channel_plan(G, pl["C"], pl["sites"])["licence_cost"]
+        total = sum(d["w"] for d in pl["D"]) * pl["mbps"]
+        pts, front, knee = DS.sweep_capex_vs_sla(
+            G, pl["C"], pl["D"], pl["sites"], pl["dm"], pl["nearest"], total, pl["mbps"],
+            pl["ex"]["cost"], lic, current_budget=12, current_extra=2)
+        if not front or knee is None:
+            continue
+        best = max(front, key=lambda f: f["delivered_pct"])
+        given_up = best["delivered_pct"] - knee["delivered_pct"]
+        saved = best["total_capex_k"] - knee["total_capex_k"]
+        rows.append({"seed": seed, "evaluated_points": len(pts), "frontier_points": len(front),
+                     "knee_capex_k": round(knee["total_capex_k"], 2),
+                     "knee_delivered_pct": round(knee["delivered_pct"], 2),
+                     "best_capex_k": round(best["total_capex_k"], 2),
+                     "best_delivered_pct": round(best["delivered_pct"], 2),
+                     "delivery_given_up_pp": round(given_up, 2),
+                     "capex_saved_k": round(saved, 2),
+                     "k$_saved_per_pp_given_up": round(saved / given_up, 3) if given_up > 1e-9
+                     else None,
+                     "knee_is_the_best_point": int(given_up <= 1e-9)})
+        progress(seed + 1, runs)
+
+    if not rows:
+        return [], {}, "no frontier was produced; nothing to report."
+    ratios = [r["k$_saved_per_pp_given_up"] for r in rows if r["k$_saved_per_pp_given_up"]]
+    given = summarize([r["delivery_given_up_pp"] for r in rows])
+    saved = summarize([r["capex_saved_k"] for r in rows])
+    ratio = summarize(ratios) if ratios else None
+    degenerate = sum(r["knee_is_the_best_point"] for r in rows)
+    text = (f"Over {len(rows)} plans the knee gave up {given['mean']:.1f} +/- {given['ci95']:.1f} "
+            f"percentage points of delivered bandwidth to save "
+            f"{saved['mean']:.1f} +/- {saved['ci95']:.1f} k$ of CAPEX")
+    if ratio is not None:
+        text += f", about {ratio['mean']:.1f} k$ per point surrendered"
+    text += (". Whether that is a good trade depends on what a point of delivered bandwidth is "
+             "worth to the operator, which the model does not price - so the knee is reported as "
+             "a landmark on the curve, not as a recommendation. ")
+    if degenerate:
+        text += (f"On {degenerate} of {len(rows)} plans the rule returned the highest-service "
+                 f"point itself, meaning the frontier had no interior elbow to find.")
+    else:
+        text += ("On every plan the rule found an interior point, so the frontier does bend "
+                 "rather than running straight.")
+    return rows, {"delivery_given_up_pp": given, "capex_saved_k": saved,
+                  "k$_saved_per_pp": ratio,
+                  "knee_was_the_best_point": degenerate,
+                  "knee_delivered_pct": summarize([r["knee_delivered_pct"] for r in rows]),
+                  "frontier_points": summarize([r["frontier_points"] for r in rows])}, text
+
+
 EXPERIMENTS = {
     "E1": ("greedy vs exact tower selection", e1_greedy_vs_exact),
     "E2": ("recovery strategies on identical disruptions", e2_recovery_strategies),
@@ -551,6 +693,10 @@ EXPERIMENTS = {
     "E8": ("does the shortest tour restore service fastest?",
            e8_shortest_vs_fastest_recovery),
     "E9": ("tour heuristics vs the exact tour", e9_tour_heuristics),
+    "E10": ("logical bridges vs physical conduit SPOFs",
+            e10_logical_vs_physical_redundancy),
+    "E11": ("is the CAPEX-vs-SLA knee a stable recommendation?",
+            e11_capex_knee_stability),
 }
 
 

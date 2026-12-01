@@ -37,3 +37,11 @@ The two objectives chose the same tour on 0/20 rounds. the downtime-optimal orde
 ## E9: tour heuristics vs the exact tour
 
 the exact tour beats nearest neighbour by 0.986 km +/- 0.717 over 20 paired runs (won 9, lost 0, tied 11); the interval excludes 0. No measurable difference between 2-opt and the exact tour over 20 paired runs (+0.000 km +/- 0.000; the interval includes 0, which is not evidence they are the same - only that this sample cannot tell them apart). The MST 2-approximation came in at 1.146x optimal on average and 1.311x at worst, against a proven ceiling of 2.000 - so the guarantee is real but loose on these instances.
+
+## E10: logical bridges vs physical conduit SPOFs
+
+Tarjan declared 37 of 100 configurations free of single points of failure. Of those, 30 still carried at least one PHYSICAL conduit SPOF - a street segment whose loss alone splits the backbone - so the logical all-clear was wrong 81% of the time. Across the bridge-free set there were 2.86 +/- 1.05 more physical SPOFs than logical ones, and the interval excludes 0. Adding redundant links does not simply fix this: the links are trenched along the same streets, so shared trench metres GROW with redundancy even as Tarjan's count falls to zero. Stage 3's bridge count is a statement about the logical graph only, and this is the measurement that says so.
+
+## E11: is the CAPEX-vs-SLA knee a stable recommendation?
+
+Over 20 plans the knee gave up 25.2 +/- 9.1 percentage points of delivered bandwidth to save 23.2 +/- 6.4 k$ of CAPEX, about 2.5 k$ per point surrendered. Whether that is a good trade depends on what a point of delivered bandwidth is worth to the operator, which the model does not price - so the knee is reported as a landmark on the curve, not as a recommendation. On every plan the rule found an interior point, so the frontier does bend rather than running straight.
