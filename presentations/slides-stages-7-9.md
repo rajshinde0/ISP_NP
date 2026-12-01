@@ -1,16 +1,15 @@
 # Slide content for stages 7, 8 and 9
 
-`ISP_Network_Planner_DAA_CP.pptx` was last edited on 2026-10-29 and covers stages 0 to 6 only.
-Everything added since — min-cost flow, stage 7, the spectral panel, stages 8 and 9, and the
-experiment harness — is missing from it.
+**Status: applied.** The deck now carries the VIT template and three new slides (15, 16, 17),
+built from the content below. What remains manual is noted at the end of this file.
 
-This file is the **content** for the slides that close that gap, written to match the deck's
-existing pattern: a title, a one-line claim underneath it, four to five bullets, and a source
-line. It is not a generated deck. The .pptx is hand-made, so adding these in PowerPoint keeps
-your own styling rather than having a script produce slides that look different from the rest.
+The deck originally stopped at stage 6. Slides A/B/E below were merged into the three that were
+built; C, D and F are kept here as the fuller versions, in case the presentation is ever given
+with more time than the current slot allows.
 
-**When you add them, remember to renumber the `N / 24` footers** — six new slides makes it
-`N / 30`.
+Each entry below is written to the deck's own pattern: a title, a one-line claim underneath it,
+four to five bullets, a speaker note and a source line. Keeping them here means the wording is
+version-controlled and reviewable, which a binary .pptx is not.
 
 Every figure below is reproducible: `python experiments.py --runs 20` writes `experiments/`,
 and the worked-example numbers come from technical_report.md sections 9.8 to 9.11.
@@ -179,3 +178,33 @@ would not be.
 | 18 — Validation | Test count 115 → 271; add mutation testing |
 | 19 — Limitations | "ignores interference" and "does not simulate outages" are both now false — the honest limits are narrower, see technical_report.md 12.5 |
 | 21 — Backup: complexity map | Add min-cost flow, Jacobi, DSATUR, exact colouring, Held-Karp and the travelling repairman |
+
+
+---
+
+## What was applied, and what is still manual
+
+Built by `scratchpad/build_deck.py` and verified by exporting slides to PNG through PowerPoint:
+
+| | |
+|---|---|
+| VIT logo | top-left on all 27 slides, extracted from the WT deck's own template |
+| Blue footer bar | `25A2FF`, "Department of Computer Engineering, VIT, Pune-37", on all 27 |
+| Footer rework | the old "ISP Network Planner" label removed; the source line and slide number moved onto the bar |
+| Titles | shifted right to 1.45 in so they clear the logo |
+| Renumbering | every footer now reads `N / 27` |
+| Title slide | college line and all four names with roll numbers filled in |
+| New slide 15 | Stages 7 and 8 — recovery and spectrum |
+| New slide 16 | Stage 9 — the shortest tour is not the fastest recovery |
+| New slide 17 | Claims that carry their own uncertainty |
+| Corrected | test count 115 → 271; mutation testing added; the interference, tie-breaking and outage claims that had become false |
+
+**Still manual, and worth doing before submission:**
+
+1. **Guide / faculty name** on the title slide is still `[Enter details]` — it is not recorded
+   anywhere in the repository, so it was not guessed.
+2. **Speaker notes** for slides 15 to 17. The notes in this file are written for that purpose.
+3. The deck has **no chart** for the stage 9 result. A two-bar comparison of 2,274 against
+   2,175 customer-hours would carry it better than the table currently does.
+4. Slide 4's architecture diagram still shows six pipeline boxes; the later-stage modules are
+   named in the technical report but not drawn here.
