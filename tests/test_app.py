@@ -101,12 +101,12 @@ def test_stage_2b_shows_the_capacity_aware_assignment(planned):
     tbl = None
     for t in planned.table:
         cols = list(t.value.columns) if hasattr(t.value, "columns") else []
-        if "max-flow Mbps" in cols:
+        if "Active Flow" in cols:
             tbl = t.value
             break
     assert tbl is not None, "the stage 2b assignment table did not render"
-    caps = list(tbl["capacity Mbps"])
-    flow = list(tbl["max-flow Mbps"])
+    caps = list(tbl["Capacity"])
+    flow = list(tbl["Active Flow"])
     for k, (c, f) in enumerate(zip(caps, flow)):
         assert f <= c, f"tower {k}: flow assignment {f} exceeds capacity {c}"
     assert sum(flow) > 0

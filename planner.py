@@ -359,13 +359,183 @@ def knapsack(options=OPTIONS, budget=12, target=None):
 def equip_towers(C, sites, demand_mbps, base_budget=12):
     """Stage 2, per built tower: its own knapsack DP, allowance scaled by tier, purchase trimmed
     to HEADROOM x the load stage 1 + assign_customers actually put on it (the multiple leaves
-    room to relay neighbours' traffic). Returns (caps, picks, spends)."""
+    room to relay neighbours' traffic). Locked brownfield towers keep their existing capacity at
+    zero new equipment spend. Returns (caps, picks, spends)."""
     caps, picks, spends = [], [], []
     for k, s in enumerate(sites):
+        if C[s].get("locked"):
+            cap = int(C[s].get("existing_cap", 0))
+            caps.append(cap)
+            picks.append([(0, cap)])
+            spends.append(0.0)
+            continue
         budget = base_budget + TIER_BONUS[C[s]["tier"]]
         cap, picked, spend = knapsack(OPTIONS, budget, target=demand_mbps[k] * HEADROOM)
         caps.append(cap); picks.append(picked); spends.append(spend)
     return caps, picks, spends
+
+
+def provisional_tower_demand(G, C, D, sites, mbps):
+    """Provisional Mbps per tower for Stage-2 equipment sizing.
+
+    In greenfield plans this is identical to `assign_customers` x `mbps`. In brownfield plans
+    (where locked existing towers have fixed `existing_cap`), locked towers absorb demand up to
+    their capacity and overflow spills to the nearest newly added tower so new hardware is
+    properly sized for capacity relief.
+    """
+    if not any(C[s].get("locked") for s in sites):
+        cust = assign_customers(G, C, D, sites)
+        return [cust[k] * mbps for k in range(len(sites))]
+
+    rem_cap = {
+        k: int(C[s].get("existing_cap", 0))
+        for k, s in enumerate(sites)
+        if C[s].get("locked")
+    }
+    load = [0] * len(sites)
+    for j, hits in enumerate(_covering(G, C, D, sites)):
+        if not hits:
+            continue
+        need = D[j]["w"] * mbps
+        # Locked towers serve nearby demand up to their fixed capacity first.
+        for _, k in hits:
+            if need <= 0:
+                break
+            if k in rem_cap and rem_cap[k] > 0:
+                take = min(need, rem_cap[k])
+                rem_cap[k] -= take
+                load[k] += take
+                need -= take
+        if need > 0:
+            new_hits = [k for _, k in hits if k not in rem_cap]
+            target = new_hits[0] if new_hits else hits[0][1]
+            load[target] += need
+    return load
+
+
+def brownfield_cover(G, C, D, mbps, budget=12, time_limit=20.0):
+    """Brownfield expansion solver: keep locked existing towers and add new towers only where
+    coverage OR capacity fails.
+
+    Returns (ex_result, gr_result) matching `exact_cover`/`greedy_cover` result dicts, plus
+    brownfield diagnostics (`existing_count`, `added_count`, `coverage_gap_points`,
+    `capacity_gap_points`, `unfixable_mbps`).
+    """
+    locked_idx = [i for i, c in enumerate(C) if c.get("locked")]
+    new_idx = [i for i, c in enumerate(C) if not c.get("locked")]
+    if not locked_idx:
+        return exact_cover(C, D, time_limit), greedy_cover(C, D)
+
+    t0 = time.perf_counter()
+    locked_caps = [int(C[i].get("existing_cap", 0)) for i in locked_idx]
+    lk_flows = {}
+    assign_customers_flow(G, C, D, locked_idx, locked_caps, mbps, flows=lk_flows)
+
+    delivered_by_locked = [0] * len(D)
+    for (a, _), flow_val in lk_flows.items():
+        if isinstance(a, tuple) and a[0] == "d":
+            delivered_by_locked[a[1]] += flow_val
+
+    res_orig = []
+    D_res = []
+    cov_gaps = cap_gaps = unfixable_mbps = 0
+    new_cover_union = 0
+    for i in new_idx:
+        new_cover_union |= C[i]["mask"]
+
+    for j, d in enumerate(D):
+        need = d["w"] * mbps
+        shortfall = max(0, need - delivered_by_locked[j])
+        if shortfall <= 0:
+            continue
+        if any((C[i]["mask"] >> j) & 1 for i in locked_idx):
+            cap_gaps += 1
+        else:
+            cov_gaps += 1
+        if (new_cover_union >> j) & 1:
+            res_orig.append(j)
+            D_res.append({"node": d["node"], "w": shortfall})
+        else:
+            unfixable_mbps += shortfall
+
+    if not D_res:
+        ex_sites = list(locked_idx)
+        gr_sites = list(locked_idx)
+        meta = {
+            "nodes": 0, "timed_out": False, "pruned": True,
+            "found": True, "optimal": True, "warmstart_s": 0.0,
+            "existing_count": len(locked_idx), "added_count": 0,
+            "coverage_gap_points": cov_gaps, "capacity_gap_points": cap_gaps,
+            "unfixable_mbps": unfixable_mbps,
+        }
+        ex = _result("brownfield exact (B&B)", C, D, ex_sites, t0, meta)
+        gr = _result("brownfield greedy", C, D, gr_sites, t0, {
+            "existing_count": len(locked_idx), "added_count": 0,
+            "coverage_gap_points": cov_gaps, "capacity_gap_points": cap_gaps,
+            "unfixable_mbps": unfixable_mbps,
+        })
+        return ex, gr
+
+    C_new = []
+    for i in new_idx:
+        sub_mask = 0
+        for rj, orig_j in enumerate(res_orig):
+            if (C[i]["mask"] >> orig_j) & 1:
+                sub_mask |= 1 << rj
+        C_new.append(dict(C[i], mask=sub_mask))
+
+    ex_new = exact_cover(C_new, D_res, time_limit)
+    gr_new = greedy_cover(C_new, D_res)
+
+    ex_added = [new_idx[idx] for idx in ex_new["sites"]]
+    gr_added = [new_idx[idx] for idx in gr_new["sites"]]
+
+    # If budget caps mean a single added tower still leaves capacity shortfall inside new_idx's
+    # reach, greedily add further new towers covering the remaining unmet demand.
+    used_new = set(ex_added)
+    while len(used_new) < len(new_idx):
+        cur_sites = locked_idx + sorted(used_new)
+        cur_dem = provisional_tower_demand(G, C, D, cur_sites, mbps)
+        cur_caps, _, _ = equip_towers(C, cur_sites, cur_dem, budget)
+        cur_flows = {}
+        assign_customers_flow(G, C, D, cur_sites, cur_caps, mbps, flows=cur_flows)
+        deliv = [0] * len(D)
+        for (a, _), fv in cur_flows.items():
+            if isinstance(a, tuple) and a[0] == "d":
+                deliv[a[1]] += fv
+        rem_mbps = [max(0, D[j]["w"] * mbps - deliv[j]) for j in range(len(D))]
+        best_cand, best_gain = None, 0.0
+        for cand_i in new_idx:
+            if cand_i in used_new:
+                continue
+            gain = sum(rem_mbps[j] for j in range(len(D)) if (C[cand_i]["mask"] >> j) & 1)
+            if gain > 0 and gain / max(1e-9, C[cand_i]["cost"]) > best_gain:
+                best_gain = gain / max(1e-9, C[cand_i]["cost"])
+                best_cand = cand_i
+        if best_cand is None:
+            break
+        used_new.add(best_cand)
+        if best_cand not in ex_added:
+            ex_added.append(best_cand)
+        if best_cand not in gr_added:
+            gr_added.append(best_cand)
+
+    ex_sites = sorted(set(locked_idx) | set(ex_added))
+    gr_sites = sorted(set(locked_idx) | set(gr_added))
+    ex = _result("brownfield exact (B&B)", C, D, ex_sites, t0, {
+        "nodes": ex_new["nodes"], "timed_out": ex_new["timed_out"], "pruned": True,
+        "found": ex_new["found"], "optimal": ex_new["optimal"],
+        "warmstart_s": ex_new["warmstart_s"],
+        "existing_count": len(locked_idx), "added_count": len(ex_added),
+        "coverage_gap_points": cov_gaps, "capacity_gap_points": cap_gaps,
+        "unfixable_mbps": unfixable_mbps,
+    })
+    gr = _result("brownfield greedy", C, D, gr_sites, t0, {
+        "existing_count": len(locked_idx), "added_count": len(gr_added),
+        "coverage_gap_points": cov_gaps, "capacity_gap_points": cap_gaps,
+        "unfixable_mbps": unfixable_mbps,
+    })
+    return ex, gr
 
 
 # ---------------- Stage 5 (used by stage 3): Dijkstra and A* ----------------
@@ -466,15 +636,41 @@ def astar(G, src, dst, stats=None):
 
 
 # ---------------- Stage 3: backbone (MST over the road-distance metric closure) ----------------
+def _reconstruct_path(prev, src, dst):
+    """Rebuild node list from `dijkstra`'s predecessor map."""
+    if dst == src:
+        return [src]
+    if dst not in prev:
+        return []
+    path, u = [dst], dst
+    while u != src:
+        u = prev[u]
+        path.append(u)
+    return path[::-1]
+
+
+def road_distance_and_paths(G, tower_nodes):
+    """k x k shortest ROAD distances and cached node paths between towers: k Dijkstras.
+
+    Reuses the single-source Dijkstra predecessor trees so backbone links can be drawn along
+    actual streets and checked for shared physical conduits with zero extra graph searches.
+    """
+    k = len(tower_nodes)
+    dm = [[0.0] * k for _ in range(k)]
+    paths = {}
+    for i, t in enumerate(tower_nodes):
+        dist, prev = dijkstra(G, t)
+        for j, u in enumerate(tower_nodes):
+            d = dist.get(u, math.inf)
+            dm[i][j] = d
+            paths[(i, j)] = _reconstruct_path(prev, t, u) if d < math.inf else []
+    return dm, paths
+
+
 def road_distance_matrix(G, tower_nodes):
     """k x k matrix of shortest ROAD distances between towers: k Dijkstras, O(k(V+E)log V).
     A* does not help here - it needs a single target, and this needs all of them."""
-    k = len(tower_nodes)
-    dm = [[0.0] * k for _ in range(k)]
-    for i, t in enumerate(tower_nodes):
-        dist, _ = dijkstra(G, t)
-        for j, u in enumerate(tower_nodes):
-            dm[i][j] = dist.get(u, math.inf)
+    dm, _ = road_distance_and_paths(G, tower_nodes)
     return dm
 
 
@@ -956,7 +1152,7 @@ def assign_customers(G, C, D, sites):
     return out
 
 
-def assign_customers_flow(G, C, D, sites, caps, mbps):
+def assign_customers_flow(G, C, D, sites, caps, mbps, flows=None):
     """Capacity-aware: assign customers by max-flow so no tower is asked for more than the
     equipment actually bought for it.
 
@@ -995,10 +1191,22 @@ def assign_customers_flow(G, C, D, sites, caps, mbps):
     for k, c in enumerate(caps):
         arc(("t", k), "SINK", c)
     cap.setdefault("SINK", {})
-    flows = {}
-    served, _ = edmonds_karp(cap, "SRC", "SINK", flows=flows)
-    load = [flows.get((("t", k), "SINK"), 0) for k in range(len(sites))]
+    picked = {}
+    served, _ = edmonds_karp(cap, "SRC", "SINK", flows=picked)
+    load = [picked.get((("t", k), "SINK"), 0) for k in range(len(sites))]
+    if flows is not None:
+        flows.update({(a, b): f for (a, b), f in picked.items()
+                      if f > 0 and isinstance(a, tuple) and a[0] == "d"})
     return load, total - served
+
+
+def assignment_distance_cost(G, C, D, sites, flows):
+    """Total (Mbps x rounded metres) for a {(('d', j), ('t', k)): mbps} customer-assignment map."""
+    cov = _covering(G, C, D, sites)
+    dist_lookup = {(j, k): round(dist) for j, hits in enumerate(cov) for dist, k in hits}
+    return sum(f * dist_lookup[(a[1], b[1])] for (a, b), f in flows.items()
+               if f > 0 and isinstance(a, tuple) and isinstance(b, tuple)
+               and (a[1], b[1]) in dist_lookup)
 
 
 def assign_customers_min_cost(G, C, D, sites, caps, mbps, flows=None):
