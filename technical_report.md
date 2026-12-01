@@ -40,10 +40,19 @@ The main outputs are:
 - An exchange location, maximum delivered bandwidth and a minimum cut.
 - A shortest road route between a selected tower and demand point.
 - Comparisons between exact and greedy tower selection, and between Dijkstra and `A*`.
+- A continuous resilience score for the backbone, and the seam it would tear along.
+- The cost of a deliberate outage, and the cheapest set of repairs that answers it.
+- A frequency channel for every tower, with a proof of how few channels are possible.
+- A maintenance round for the repair crew, scored two different ways.
+- Nine experiments, each reported with a sample size and a 95% confidence interval.
 
 The headline optimisation is minimum-cost set cover. Backtracking with branch and bound can establish the cheapest build set at the demonstrated sizes; greedy gives a fast approximation. Later stages demonstrate dynamic programming, minimum spanning trees, graph traversal, shortest paths and maximum flow.
 
+Stages 7 to 9 extend the same idea rather than adding new machinery. Each poses a hard **discrete** choice - which repairs to buy, which channel each tower takes, which order the crew drives in - followed by a part that is solved exactly. That is the project's recurring shape: the combinatorial half is NP-hard and gets both an exact and an approximate treatment, and the measured difference between them is the result.
+
 **A useful explanation in a viva:** “We model ISP planning as several connected optimisation stages. Each stage has a defined objective. We compare algorithms and measure the effect of decisions on cost and delivered bandwidth.”
+
+**And if pressed on what is new:** the algorithms are textbook. What is not is the comparison. Every stage ships both the exact and the approximate method and measures what the approximation actually costs, with confidence intervals. Three results contradict the reasoning that motivated them and are reported anyway - exhaustive recovery costs about 35 times the computation for a difference too small to measure, algebraic connectivity predicts damage no better than counting bridges, and the exhaustive channel search never once improved on the greedy answer.
 
 ## 2 Networking fundamentals
 
@@ -67,6 +76,25 @@ The headline optimisation is minimum-cost set cover. Backtracking with branch an
 A tower may cover 100 customers geographically but have insufficient equipment or backhaul to serve all their requested traffic. Therefore, geometric coverage percentage and bandwidth served percentage answer different questions.
 
 Likewise, a demand point is a cluster: 60 demand points does not mean 60 individual customers. If a point has weight 10 and the setting is 5 Mbps/customer, it requests `10 × 5 = 50 Mbps`.
+
+### Overlapping coverage is not free
+
+Two towers covering the same ground is useful for resilience - either can serve a customer if the
+other dies - and costly for spectrum. Radio is a shared medium: if both transmit on the same
+frequency where their footprints meet, a receiver there hears the sum of two signals and can
+decode neither. So overlap forces the operator to put the two towers on **different channels**,
+and channels are licensed and finite. The 2.4 GHz band has fourteen numbered channels but only
+three - 1, 6 and 11 - far enough apart not to bleed into each other.
+
+That is why stage 8 exists, and why it reads the same coverage masks stage 1 already built: the
+overlaps that make a plan robust are exactly the ones that make it need more spectrum.
+
+### Driving to a tower is part of the service
+
+A tower that has failed is not repaired by an algorithm; somebody drives to it. The time that
+takes is part of how long customers are offline, which makes the crew's route a planning decision
+rather than an afterthought - and, as stage 9 shows, the route that minimises driving is not the
+route that minimises how long customers wait.
 
 ### Distance and bandwidth are different edge quantities
 
@@ -102,10 +130,20 @@ Source: [interface.py](interface.py).
 | `TIER_BONUS` | mid: 0; high: 6 k$ | Extra equipment allowance for a high-tier tower |
 | `HEADROOM` | 2.0 | Target capacity as a multiple of provisional local load |
 | `LAT0`, `LON0` | 18.5204, 73.8567 | Display anchor for synthetic coordinates |
+| `SHORTAGE_PENALTY_PER_MBPS` | 0.2 k$/Mbps | What one unserved Mbps costs, so an action's price and the service it restores share one scale |
+| `CABLE_COST_PER_KM` | 2.0 k$/km | Emergency fibre during recovery; deliberately cheap next to a tower so re-linking is tried first |
+| `SCENARIOS` | 8 named presets | Disruption event lists for the dashboard and experiments |
+| `CHANNELS_AVAILABLE` | 3 | Non-overlapping 2.4 GHz channels the operator holds; needing more is reported as infeasible |
+| `CHANNEL_LICENCE_COST` | 15 k$/channel | Spectrum licence, set so the channel bill is the same order as the equipment bill |
+| `CREW_SPEED_KMPH` | 30 km/h | Converts tour metres into hours, and hours into outage duration |
+| `REPAIR_HOURS_PER_SITE` | 1.5 h | On-site time per stop; shifts every later arrival, so it affects the downtime objective |
+| `MAX_EXACT_STOPS` | 15 | Ceiling on the exact tour search; above it the solvers raise rather than truncate |
 
 Each equipment option is available at most once **per tower**. The same catalogue can be purchased independently at another tower. Headroom is a sizing heuristic; it does not reserve guaranteed relay capacity or prove that all demand will be served.
 
 `k$` is the model's cost unit of thousands of dollars. Costs are illustrative, not a quotation for building a real network. “Project cost” adds tower build cost and equipment spend; it does not price trenching or cable.
+
+The stage 7-9 constants are calibrated against the build side rather than quoted from a tariff, and the calibration is the point: at 0.2 k$/Mbps a recovery tower pays for itself once it restores roughly 110-225 Mbps, which is the range that makes strategies actually differ. Set the shortage penalty too low and no action is ever worth buying; set it too high and every action is, and the comparison between strategies stops discriminating. `CHANNEL_LICENCE_COST` is set the same way - at 0.1 k$ colouring would be a decoration rather than an optimisation.
 
 ## 4 Architecture and data structures
 
@@ -130,6 +168,8 @@ Each equipment option is available at most once **per tower**. The same catalogu
 | [tools/md2html.py](tools/md2html.py), [tools/md2docx.js](tools/md2docx.js) | Convert the report's Markdown subset to HTML or Word |
 | [tools/make_pdf.py](tools/make_pdf.py), [tools/export_word_pdf.ps1](tools/export_word_pdf.ps1) | PDF export and Windows Word fallback |
 | `bench/` | Stored CSV, Markdown, PNG and JSON measurement artifacts |
+| `experiments/` | Per-experiment runs, summaries, charts and `findings.md` |
+| [presentations/slides-stages-7-9.md](presentations/slides-stages-7-9.md) | Slide content for stages 7-9; the .pptx predates them |
 | `requirements.txt`, `requirements-dev.txt` | Runtime dependencies and testing dependency |
 | `package.json`, `package-lock.json` | Node-based report generation and its locked dependencies |
 
@@ -531,12 +571,28 @@ The table counts ordinary arithmetic and graph operations. Python arbitrary-size
 | Median/center exchange | `O(k²)` | At most `O(k)` temporary values |
 | One Edmonds-Karp solve | `O(Vf Ef²)` | `O(Vf+Ef)` |
 | Dijkstra or scaled `A*` | `O((V+E) log V)` on the simple road graph | `O(V+E)` with lazy heap |
+| One min-cost flow solve | `O(F (V_f+E_f) log V_f)` for `F` augmenting paths, each a Dijkstra on reduced costs | `O(V_f+E_f)` plus one potential per node |
+| Laplacian build and cyclic Jacobi | `O(k²)` to build; `O(k³)` per sweep, under ten sweeps in practice | `O(k²)` for the working matrix and eigenvectors |
+| One recovery action evaluation | One delivery flow solve, so `O(V_f E_f²)` | As the flow solve |
+| Greedy recovery | `O(a²)` action evaluations for `a` candidate actions | Action pool plus one state copy |
+| Exact recovery | `O(2^a)` action evaluations; refuses rather than truncating the pool | As greedy, plus the subset stack |
+| Interference graph | `O(k²)` distance or mask tests | `O(k+I)` for `I` interference edges |
+| Greedy maximum clique | `O(k³)` worst case | `O(k)` |
+| DSATUR | `O(k²)` | `O(k²)` for saturation sets |
+| Exact colouring | Exponential in `k`; starts at the clique bound, so often one `k` is tried | `O(k)` recursion depth plus `O(k²)` adjacency |
+| Nearest neighbour / one 2-opt pass | `O(n²)` | `O(n)` |
+| MST doubling | `O(n²)`, dominated by Prim on the closure | `O(n)` beyond the matrix |
+| Held-Karp or travelling repairman | `O(2ⁿ n²)` | `O(2ⁿ n)` |
 
 The eligibility functions' short docstrings describe their pairwise distance work as `O(nk)`. The actual `_covering()` additionally sorts hits, explaining the `log k` factor above. Likewise, branch and bound's `2^m` describes the exponential search shape, not constant-time work at every node.
 
 For the capacity-only flow graph, `Vf = n+k+2` and `Ef = O(nk+n+k)`. For combined delivery, the split, out and access tower nodes give `Vf = O(k+n)` and `Ef = O(L+nk+n+k)`. Coverage construction has its own preprocessing cost.
 
 Theoretical correctness depends on the input contract: positive candidate costs and positive integer demand weights, nonnegative road lengths, valid masks and consistent built-tower indices. The generator provides those conditions. Public helper functions do not comprehensively validate every malformed external record. On disconnected arbitrary inputs, MST helpers can yield a forest; the normal pipeline avoids this by selecting a connected road component first.
+
+Three of these bounds carry a guarantee rather than just a cost, and they are worth separating from the rest. Greedy set cover is within `H(d)` of optimal. MST doubling is within `2x` of the optimal tour, but only because the distance matrix is **metric** - it holds shortest road distances, so the triangle inequality is a property of the data, and a test asserts it rather than assuming it. The clique bound `ω ≤ χ` is not an approximation guarantee at all but a **certificate**: when the greedy colouring uses exactly `ω` channels, no colouring can do better, and no search is needed to know that.
+
+`n` in the last three rows is the number of crew STOPS, not towers; `MAX_EXACT_STOPS` caps it at 15, which is about 7.4 million states. Both exact routing solvers raise above that ceiling instead of solving a truncated instance.
 
 No assertion that one observed configuration is faster or more resilient is a universal complexity theorem. Exactness, approximation bounds, runtime measurements and modelling assumptions are different kinds of claim.
 
@@ -785,6 +841,20 @@ The PowerShell script has top-level `Source` and `Destination` parameters, not a
 
 Test fixtures such as **`graph()`**, **`instance()`** and **`planned()`** produce a connected graph, a generated instance and a headlessly planned dashboard. Reference helpers such as `_brute_cover`, `_brute_knapsack`, `_to_digraph`, `_bipartite_ref` and `reference()` supply independent expected answers. Section 10 explains test coverage by behavior rather than repeating every assertion as a separate walkthrough.
 
+### 8.5 Panels for stages 7, 8 and 9
+
+**Spectral panel (beside the stage 3 bridge report).** Three tiles - algebraic connectivity `λ₂`, the number of connected pieces, and the Fiedler seam. It sits next to Tarjan's bridge report on purpose: Tarjan answers yes or no and goes quiet once redundancy removes every bridge, while `λ₂` keeps grading. The caption says explicitly that this explains the backbone and changes no build decision.
+
+**Stage 7 - disruption and recovery.** A sidebar selectbox picks one of eight scenarios, applied to a copy of the planned state so the original is never mutated. The panel reports delivered bandwidth before and after, then the *increment* in shortage cost rather than the total: the healthy network already fails to serve some demand, and reporting the total made a scenario that broke nothing look expensive. A table compares `none`, `greedy` and `exact` on total cost, actions bought and flow solves, with an `audit` column from `validate_recovery_plan` - an independent re-derivation that trusts none of the strategy's own numbers.
+
+**Stage 8 - frequency channels.** Four tiles: channels needed, the clique lower bound `ω`, what the naive order costs, and what the exhaustive search explored. When the colouring uses exactly `ω` channels the panel says *provably optimal, without searching* and names the mutually-overlapping towers that force it. When the plan needs more channels than are licensed it warns - `st.warning`, not `st.error`, because needing more spectrum than you hold is a planning outcome the operator must decide about, not a fault in the application. A per-tower table lists each tower's channel, who it interferes with, and its customer count.
+
+**Stage 9 - crew dispatch.** A table of all five solvers, each scored on **both** objectives - tour kilometres and customer-hours lost - so the disagreement is visible in one place rather than asserted. Three tiles follow: the shortest tour, the downtime-optimal order, and the cost of choosing the dispatcher's metric. If the round exceeds `MAX_EXACT_STOPS` the panel says so and shows only the heuristics, rather than presenting an approximation as exact.
+
+**Map additions.** Each tower gains a coloured ring for its channel, and the crew round is drawn as a dotted black path with numbered badges in visit order. The legend covers both. The crew legs are re-routed with Dijkstra rather than drawn as straight lines, because the distance matrix holds road distances and a straight line would understate the drive it is labelled with.
+
+Two defects here were found only by driving a real browser and looking at the screenshot, since `AppTest` stubs the Folium component: the channel rings rendered *underneath* the crew badges - present in the DOM, invisible on the map - and Streamlit read two `k$` amounts in one caption as LaTeX delimiters and rendered everything between them as a maths span.
+
 ## 9 End-to-end worked example
 
 This section uses the **actual dashboard default instance**, not the small teaching examples in Section 5. The totals are stored in [bench/network_results.json](bench/network_results.json); the per-tower details below were recalculated in memory from the current source while preparing this report. A different seed, graph or calibration can change the result.
@@ -877,6 +947,77 @@ With the first built tower and first retained demand selected, the query runs fr
 
 These figures describe one road query; they are not the benchmark's 40-query totals or a measured wireless latency. `A*` also performs its scale-preparation scan, so the heap-pop reduction alone is not an end-to-end timing result.
 
+### 9.8 Spectral reading of the same backbone
+
+The seven links give algebraic connectivity `λ₂ = 0.631` with the backbone in one piece, and the
+Fiedler cut names **T0–T1 and T1–T2** as the seam it would tear along. Tarjan reports one bridge
+here, so both measures agree the backbone is not yet robust - but `λ₂` is the one that keeps
+moving as redundancy is added, while Tarjan's count reaches zero at three extra links and stays
+there.
+
+### 9.9 Stage 7 on the same instance
+
+Scenario `tower_failure` with seed 0 kills **tower T3**, which carries 34 of the 663 customers.
+
+Delivered bandwidth does not move: **2,510 Mbps before and after**. The redundancy absorbed the
+failure completely, and this is worth dwelling on, because it is exactly the case a careless
+dashboard reports badly. The *total* shortage cost after the disruption is 161.0 k$ - but that
+shortfall was already there in the healthy network. The disruption itself cost **0 k$**, and the
+panel reports the increment for that reason.
+
+Recovery still has something to do, against the pre-existing shortfall rather than against this
+scenario:
+
+| Strategy | Total cost k$ | Delivered Mbps | Flow solves | Audit |
+|---|---|---|---|---|
+| `none` | 161.0 | 2,510 | 1 | valid |
+| `greedy` | **104.7** | 3,035 | 35 | valid |
+| `exact` | **104.7** | 3,035 | **1,024** | valid |
+
+Greedy and exact reach the **identical** answer, and exact pays about **29 times** the flow solves
+to confirm it. That is E2's aggregate finding visible in a single instance. The `audit` column is
+`validate_recovery_plan` re-deriving each plan from the damaged network, trusting none of the
+strategy's own reported numbers.
+
+### 9.10 Stage 8 on the same instance
+
+Eight of the fifteen tower pairs interfere. DSATUR assigns **3 channels** - 45 k$ of licence - and
+the clique bound agrees at `ω = 3`:
+
+| Tower | T0 | T1 | T2 | T3 | T4 | T5 |
+|---|---|---|---|---|---|---|
+| Channel | 1 | 2 | 3 | 2 | 2 | 3 |
+
+**T0, T1 and T2 all overlap one another**, so three channels are unavoidable and this plan uses
+three. It is provably optimal, and nothing was searched to establish that - the exhaustive solver
+explored 7 nodes only to confirm it. The naive index order also found 3 here.
+
+The plan stage 1 rejected is the interesting comparison: greedy's **7 towers need 4 channels**,
+60 k$ against 45 k$. The cheaper build is also the cheaper spectrum.
+
+### 9.11 Stage 9 on the same instance
+
+A maintenance round over all six towers, leaving the exchange at T0, weighted by the customers
+each tower serves - T0 alone carries 380 of the 663.
+
+| Solver | Tour km | Customer-hours lost | Visit order |
+|---|---|---|---|
+| nearest neighbour | 12.12 | 2,274 | T0 → T4 → T3 → T5 → T1 → T2 |
+| 2-opt | 12.12 | 2,274 | T0 → T4 → T3 → T5 → T1 → T2 |
+| MST doubling | 13.26 | 2,396 | T0 → T1 → T2 → T5 → T3 → T4 |
+| Held-Karp (exact, min distance) | **12.12** | 2,274 | T0 → T4 → T3 → T5 → T1 → T2 |
+| travelling repairman (exact, min downtime) | 15.72 | **2,175** | T0 → T4 → T5 → T2 → T1 → T3 |
+
+Two things to read off this table. First, nearest neighbour and 2-opt both happen to find the
+optimal tour on this instance, and MST doubling comes in at 1.09x optimal - comfortably inside its
+2x guarantee.
+
+Second, and the reason the stage exists: the two exact solvers **disagree**. The shortest tour is
+12.12 km and costs 2,274 customer-hours; the downtime-optimal order drives 15.72 km - 29.7%
+further - and costs 2,175, which is 4.6% better for customers. Same six towers, same roads, two
+defensible objectives, two different answers. Across 20 plans E8 found they never once coincided,
+with an average penalty of 15.0% ± 7.3.
+
 ## 10 Results and validation
 
 ### 10.1 Stored tower-selection scaling
@@ -965,6 +1106,35 @@ Tests provide strong evidence on their covered cases. They do not prove that rea
 | Theory and dependency instructions were stale | Update geometric claims, complexity and development requirements | Documentation must follow the implementation |
 | Wrapped Word lists became extra list items | Join continuations and restart separate numbered lists | Generated artifacts need structural and visual checks |
 
+### 10.4 Experiment results with confidence intervals
+
+Source: `experiments/` (`<id>_runs.csv`, `<id>_summary.csv`, a chart and `findings.md`), regenerated with `python experiments.py --runs 20`. Comparisons are **paired** - both methods meet the identical instance - so the difference is measured per instance rather than between two averages.
+
+> An interval that excludes 0 is evidence of a real difference.
+> An interval that includes 0 is **not** evidence of no difference. It is not evidence.
+
+| | Question | Result at 20 seeds |
+|---|---|---|
+| E1 | greedy vs exact tower selection | exact is **13.90 k$ ± 7.12** cheaper (won 15, tied 5) |
+| E2 | recovery: none vs greedy vs exact | recovery beats doing nothing by **105.6 k$ ± 19.2**; greedy vs exact **not distinguishable** (+0.36 ± 0.47 over 80 runs) despite about 35x the flow solves |
+| E3 | redundancy: bridges vs cheapest | bridge-targeting removes **0.150 ± 0.091** more failure points for **0.063 km ± 0.054** more cable (60 runs, won 9, tied 51) |
+| E4 | exchange siting | 1-median delivers **256 Mbps ± 236** more than centroid (won 7, lost 1, tied 12) |
+| E5 | min-cost vs max-flow assignment | **81,158 ± 55,330** customer-metres shorter at **identical** service |
+| E6 | does `λ₂` predict damage? | `λ₂` **ρ = −0.311**; bridge count **ρ = +0.329** — the simpler measure does slightly better |
+| E7 | channel assignment | clique bound certified DSATUR optimal **20/20**; exhaustive search **identical** every time; ordering not measurable (+0.100 ± 0.144). Greedy's **build** needs **0.500 ± 0.284** more channels |
+| E8 | shortest tour vs least downtime | the two optima agreed on **0/20**; the shortest tour costs **15.0% ± 7.3** more customer-downtime, for **3.795 km ± 1.231** less driving |
+| E9 | tour heuristics vs exact | nearest neighbour gives up **0.986 km ± 0.717**; **2-opt matched exact on 20/20**; MST doubling **1.146x** optimal on average, **1.311x** worst, against a proven 2.000 ceiling |
+
+Four of these are null or near-null results (E2's strategy comparison, E6, and both algorithm comparisons in E7), and they are reported as such. E6 and E7 in particular came back against the reasoning that motivated the work, which is the point of fixing the measurement before looking at it.
+
+Two results are only visible across stages. E5 and E7 both show a decision in an earlier stage paying off in a later one: min-cost flow shortens customer distance at no loss of service, and the cheaper stage-1 build also needs less spectrum. Neither stage can observe that alone.
+
+### 10.5 Mutation testing
+
+Each new module was checked by injecting deliberate bugs one at a time into a scratch copy and confirming a test failed: 9 of 9 killed for `spectrum.py`, 8 of 9 for `dispatch.py`. The surviving mutant - widening 2-opt's improvement tolerance - was investigated rather than patched, and found to be a genuine no-op: across 9,611 measured 2-opt deltas on random instances, none fell in the window the mutation opens, so it can only accept cost-neutral flips. It is documented at the code site instead.
+
+The process found three real defects: `exact_colour` trusting DSATUR instead of searching below it (every graph in the suite was small enough that DSATUR happened to be optimal, so nothing caught it); a test of our own that asserted DSATUR never loses to first-fit, which passed its own 120 samples and was false over 3000 graphs; and the invisible channel rings described in 8.5. Counterexamples for the first two are pinned in `tests/test_spectrum.py`.
+
 ## 11 Running and troubleshooting
 
 ### 11.1 Local setup on Windows
@@ -1002,11 +1172,19 @@ Run these from the project root:
 # Reproduce service and routing JSON
 .\venv\Scripts\python.exe tools/measure_results.py
 
+# Reproduce every experiment with 95% confidence intervals; writes experiments/
+.\venv\Scripts\python.exe experiments.py --runs 20
+
+# A single experiment, for a faster loop
+.\venv\Scripts\python.exe experiments.py E8 --runs 10
+
 # Existing submission-report exports; Node/npm are separate requirements
 npm ci
 npm run report
 .\venv\Scripts\python.exe tools/make_pdf.py
 ```
+
+`experiments.py` rewrites `experiments/findings.md` with **only the experiments it ran**, so running a subset replaces the full set. Run it without experiment ids when regenerating the artifacts for a report.
 
 Benchmark and measurement commands overwrite their designated artifacts. Report exports default to the existing submission report, not this technical guide. `npm ci` uses the tracked lockfile and generally needs package access or an adequate local cache. Chrome/Edge is the preferred PDF engine; installed Word and Node are needed for the Windows fallback.
 
@@ -1133,6 +1311,23 @@ service. **Outage modelling** is implemented as stage 7. The limits that remain 
 | Oracle in testing | An independent method used to obtain an expected answer |
 | Mbps | Megabits per second; the project's traffic/capacity unit |
 | k$ | Thousands of dollars in the illustrative cost model |
+| Laplacian | `L = D - A`, the degree matrix minus the adjacency matrix |
+| Algebraic connectivity (`λ₂`) | Second-smallest Laplacian eigenvalue; a continuous measure of how hard a graph is to disconnect, zero exactly when it is already disconnected |
+| Fiedler vector / cut | The `λ₂` eigenvector; splitting at its sign gives a partition that tends to cut few links - the seam the backbone would tear along |
+| Jacobi eigensolver | Repeated plane rotations that zero off-diagonal entries, leaving eigenvalues on the diagonal |
+| Interference graph | One vertex per built tower, an edge whenever two towers' coverage overlaps and so cannot share a channel |
+| Proper colouring | An assignment of colours in which no edge joins two vertices of the same colour |
+| Chromatic number (`χ`) | The fewest colours a proper colouring needs |
+| Clique and `ω` | A set of mutually adjacent vertices; `ω` is the largest such set, and `ω ≤ χ` because a clique needs one colour each |
+| DSATUR | Colour the vertex with the most distinctly-coloured neighbours next (Brélaz 1979) |
+| Brooks' bound | `χ ≤ Δ` for a connected graph that is neither complete nor an odd cycle; those two need `Δ+1` |
+| Travelling salesman problem | Visit every stop once and return, minimising total distance |
+| Travelling repairman | The same stops, minimising the sum of arrival times weighted by who is waiting; a different optimum |
+| 2-approximation | A guarantee that the answer is at most twice the optimum, here from doubling the MST |
+| Johnson potentials | Per-node offsets that make reduced costs non-negative, so Dijkstra can replace Bellman-Ford inside min-cost flow |
+| Paired comparison | Measuring two methods on the identical instance and summarising the per-instance differences |
+| 95% confidence interval | A range that would contain the true mean difference in 95% of repeated samples; quoted as a `±` half-width |
+| Mutation testing | Deliberately injecting a bug to check that some test fails; a survivor is a question about the test |
 
 ## 14 Viva questions and short answers
 
@@ -1216,15 +1411,65 @@ The scale makes every edge length at least the scaled Euclidean separation. Tria
 
 No global optimality claim is made. Cover, purchases, topology, exchange and flow have separate fixed-input objectives. Generated demand, simplified radio coverage, unpriced trenches and logical resilience also require substantial validation before real deployment.
 
+### 21. Why is assigning frequency channels a graph-colouring problem?
+
+Two towers whose coverage overlaps cannot broadcast on the same channel, because in the overlap a customer receives both and can decode neither. Build a graph with one vertex per tower and an edge for every overlapping pair; a legal channel plan is exactly a proper colouring of it, and the fewest channels is the chromatic number. Deciding `χ ≤ k` is NP-complete for every fixed `k ≥ 3`.
+
+### 22. How can you claim a channel plan is optimal without searching for one?
+
+Through a lower bound that meets the answer. A set of towers that all overlap one another - a clique - needs a different channel for each member, so `ω ≤ χ`. DSATUR produces an actual colouring, so `χ ≤ DSATUR`. When those two numbers are equal, no colouring can use fewer, and the greedy answer is certified optimal with nothing searched. E7 found that happened on 20 plans out of 20, and the exhaustive solver was run anyway to confirm it rather than to find anything.
+
+### 23. Does DSATUR always beat first-fit, and is it always optimal?
+
+Neither. Both are easy to assume and both are false, so the test suite pins counterexamples. Over 3000 random graphs the plain index order beats DSATUR 9 times, and a 9-vertex graph in the suite shows first-fit achieving the optimum where DSATUR needs an extra channel. A separate 8-vertex graph shows DSATUR overshooting the chromatic number outright. An earlier version of our own tests asserted the stronger claim, passed 120 samples, and was wrong.
+
+### 24. Why does the greedy build need more spectrum than the exact one?
+
+Greedy buys more towers to cover the same demand. More towers in the same area sit closer together, so more pairs overlap, so the interference graph is denser and needs more colours. E7 measured 0.500 channels ± 0.284 more - roughly 7.5 k$ of extra licence on top of greedy's larger build bill. It is a cross-stage effect: neither stage 1 nor stage 8 can see it alone.
+
+### 25. Why is the shortest repair route not the fastest recovery?
+
+Because they optimise different things. Distance is what the dispatcher pays; what customers experience is how long **they** are offline, and a tower with 380 customers waiting is not interchangeable with one that has 34. Weighting each stop's restoration time by the customers waiting gives the travelling repairman problem, whose optimum reaches the busiest towers earlier even at the cost of extra driving. Over 20 plans the two optima never once chose the same tour, and the distance-optimal one cost 15.0% ± 7.3 more customer-downtime.
+
+### 26. Why can the repairman objective use the same dynamic programme as TSP?
+
+Because the extra cost of one more leg depends only on the DP's existing state. That cost is `(drive + on-site hours) × (weight still waiting)`, and the weight still waiting is the total minus the weight already restored - which is determined by the **set** already visited, that is, the mask. So elapsed time never has to be added to the state, and the recurrence stays `O(2ⁿ n²)`.
+
+### 27. How do you know the 2-approximation actually applies to your instances?
+
+Because the bound needs the triangle inequality, and our matrix satisfies it by construction: the entries are shortest **road** distances, so going via a third tower can never be shorter than going direct. That is asserted by a test rather than assumed - 0 violations in 125 triples on a planned network. Without it, shortcutting repeated visits in the doubled-MST walk could cost more and the `2x` guarantee would not hold. Measured, MST doubling came in at 1.146x optimal on average, so the guarantee is real and loose.
+
+### 28. Why do the exact solvers refuse to run instead of solving what they can?
+
+Because an exact solver that quietly solves a smaller problem is a wrong answer wearing a strong word. This project shipped that bug once: `resilience._exact` took the first `max_actions` of a price-sorted action list, so only cheap links entered the search, and the "exhaustive" strategy lost to greedy. Above `MAX_EXACT_STOPS` the routing solvers raise, and the dashboard reports that the exact answer is unavailable - a missing exact answer is information, a fabricated one is not.
+
+### 29. What does a confidence interval that includes zero mean?
+
+That this sample cannot tell the two apart. It is **not** evidence that they are the same - a statement the experiment harness makes in its own output text, because treating "not significant" as "no difference" is the most common way to overstate a null result. E2 is the example: greedy and exact recovery differ by +0.36 k$ ± 0.47 over 80 paired runs, so we report that exact's roughly 35-fold extra computation bought a difference we could not measure, not that the two are equal.
+
+### 30. Several of your experiments contradicted the reason you built the feature. Why keep them?
+
+Because the measurement was defined before the result was known, and discarding it afterwards would make every other number in the report untrustworthy. E6 found algebraic connectivity predicts damage slightly worse than simply counting bridges, so `λ₂` is presented as a description of the network rather than a forecast. E7 found neither the ordering heuristic nor the exhaustive search made a measurable difference. Reporting those is what makes the significant results - E1, E4, E5, E8 - worth believing.
+
 ## 15 References and suggested reading order
 
 ### Project sources
 
-The executable code is the source of truth for behavior; stored data supplies measurement values. The concise [submission report](docs/report.md) gives a shorter academic account, and [NP-hardness notes](docs/np-hardness.md) provide additional theory. This file is the learning and code-walkthrough guide.
+The executable code is the source of truth for behavior; stored data supplies measurement values. The concise [submission report](docs/report.md) gives a shorter academic account, and [NP-hardness notes](docs/np-hardness.md) provide additional theory - including the colouring and TSP hardness arguments in its sections 8 and 9. Measured figures with confidence intervals live in `experiments/findings.md` and the per-experiment CSVs. This file is the learning and code-walkthrough guide.
+
+### Further reading for stages 7 to 9
+
+- D. Brélaz (1979). *New methods to color the vertices of a graph.* Communications of the ACM 22(4). — DSATUR.
+- R. L. Brooks (1941). *On colouring the nodes of a network.* — `χ ≤ Δ` with two exceptions.
+- B. N. Clark, C. J. Colbourn, D. S. Johnson (1990). *Unit disk graphs.* Discrete Mathematics 86. — colouring unit disk graphs stays NP-hard.
+- R. Bellman (1962); M. Held and R. M. Karp (1962). — the `O(2ⁿ n²)` subset DP for TSP.
+- A. Blum et al. (1994). *The minimum latency problem.* STOC. — the travelling repairman objective.
+- M. Fiedler (1973). *Algebraic connectivity of graphs.* Czechoslovak Mathematical Journal 23. — `λ₂` and the Fiedler vector.
+- D. S. Johnson (1977). *Efficient algorithms for shortest paths in sparse networks.* JACM 24. — the potentials that keep reduced costs non-negative in min-cost flow.
 
 For a first code-reading pass, use this order:
 
-1. `interface.py` for units, types, radii and catalogue.
+1. `interface.py` for units, types, radii, catalogue and the stage 7-9 constants.
 2. `planner.py`: generation, cover, equipment, `_covering()` and assignment.
 3. `planner.py`: Dijkstra, distance matrix, MST, bridges and exchange.
 4. `planner.py`: Edmonds-Karp, builders and joint delivery.

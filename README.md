@@ -36,6 +36,7 @@ python tools/measure_results.py   # service and routing measurements
 | `tests/` | Algorithm, dashboard and report regressions |
 | `tools/` | Measurements and report generation |
 | `docs/` | Report source, theory and generated Word/PDF |
+| `presentations/` | Slide deck, plus `slides-stages-7-9.md` — content for the stages the deck predates |
 
 Tower selection minimises build cost. Nearest assignment sizes equipment; capacity-only flow supplies an access upper bound and exchange-placement weights. The final combined flow reassigns demand around backbone constraints for fixed towers, equipment, links and exchange. Exchange local radio traffic is limited even though upstream bypasses its transit arc.
 
