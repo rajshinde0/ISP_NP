@@ -27,7 +27,7 @@
    - [5.3 Interactive Break & Self-Heal Map Simulator (`simulator.py`)](#53-interactive-break--self-heal-map-simulator-simulatorpy)
    - [5.4 Executive 4-Tab Dashboard Architecture (`app.py`)](#54-executive-4-tab-dashboard-architecture-apppy)
 6. [Algorithmic Complexity Summary](#6-algorithmic-complexity-summary)
-7. [Empirical Validation & Experimental Findings (E1–E9)](#7-empirical-validation--experimental-findings-e1e9)
+7. [Empirical Validation & Experimental Findings (E1–E11)](#7-empirical-validation--experimental-findings-e1e9)
 8. [Verification, Auditing & Limitations](#8-verification-auditing--limitations)
 9. [Reproduction & Usage Guide](#9-reproduction--usage-guide)
 
@@ -303,7 +303,7 @@ Both solvers operate on the identical bipartite capacity network:
 
 ---
 
-## 7. Empirical Validation & Experimental Findings (E1–E9)
+## 7. Empirical Validation & Experimental Findings (E1–E11)
 
 All empirical benchmarks run on the default synthetic road grid ($625$ nodes, $1{,}110$ edges, $60$ demand points, $20$ candidate sites, $5\text{ Mbps/customer}$, $12\text{ k\$}$ budget, $2$ bridge-targeted redundant links).
 
@@ -337,12 +337,39 @@ All empirical benchmarks run on the default synthetic road grid ($625$ nodes, $1
 | **E7** | Channel colouring: heuristic vs. build | Clique bound certified DSATUR optimal on **20/20** plans; exact Stage 1 builds save **0.500 ± 0.284 channels** vs. greedy builds; interference model choice changed channel counts on **6/20** plans. |
 | **E8** | Shortest tour vs. Min-downtime tour | TSP and Travelling Repairman agreed on **0/20** plans; shortest-distance tours added **15.0% ± 7.3%** (**359.4 ± 159.6 customer-hours**) extra downtime while saving **3.795 ± 1.231 km**. |
 | **E9** | Crew tour heuristics vs. Held-Karp | Nearest-neighbour lost **0.986 ± 0.717 km**; 2-opt matched exact on **20/20** plans; MST-doubling averaged **1.146x** optimal (worst **1.311x**, well inside its 2.000 bound). |
+| **E10** | Does a bridge-free backbone have no SPOF? | **No.** Tarjan cleared **37 of 100** configurations; **30 of those still carried a physical conduit SPOF**, so the logical all-clear was wrong **81%** of the time, with **2.86 ± 1.05** more physical than logical SPOFs across the bridge-free set (interval excludes 0). |
+| **E11** | Is the CAPEX-vs-SLA knee a recommendation? | **Not on this evidence.** Over 20 plans it surrenders **25.2 ± 9.1** points of delivered bandwidth to save **23.2 ± 6.4 k\$** (~2.5 k\$ per point). An interior knee was found on 20/20 plans, so the frontier does bend — but the trade is unpriced. |
+
+### 7.4 E10 in detail: redundancy makes the logical picture better and the physical picture worse
+
+The conduit analysis of §4.5 is the one measurement in this project that **overturns a claim an
+earlier stage was already making**. Stage 3 reports Tarjan's bridge count and the dashboard reads
+that as "no single point of failure". E10 shows the two are not the same statement:
+
+| Redundant links | Mean Tarjan bridges | Mean conduit SPOFs | Mean shared trench |
+|---|---|---|---|
+| 0 | 5.15 | 0.70 | 91 m |
+| 1 | 2.65 | 3.05 | 418 m |
+| 2 | 1.40 | 2.90 | 756 m |
+| 3 | 0.60 | 4.45 | 1,609 m |
+| 4 | **0.30** | **3.65** | **2,362 m** |
+
+Adding redundant links drives Tarjan's count toward zero while **physical** SPOFs rise and shared
+trench grows **26×**, because each new logical link is dug along streets the existing links
+already use. The backbone becomes progressively safer on the logical graph and progressively
+more concentrated on the ground.
+
+E10 reports rates rather than a paired verdict on purpose: bridges and conduit SPOFs are two
+*measures of one network*, not two methods competing on it, so "which wins" would be the wrong
+question to ask of them.
 
 ---
 
 ## 8. Verification, Auditing & Limitations
 
-- **Automated Test Suite**: Verified via `pytest` with **291 passed, 2 skipped** (where the 2 skips are conditional checks for $>15$-stop repair scenarios and Node/docx Word export availability):
+- **Automated Test Suite**: Verified via `pytest` with **292 passed, 1 skipped** in a working
+  tree where `npm install` has been run (**291 passed, 2 skipped** otherwise, the extra skip
+  being the Word-export check) (where the 2 skips are conditional checks for $>15$-stop repair scenarios and Node/docx Word export availability):
   - Independent NetworkX oracles for max-flow, min-cost flow, Dijkstra/A*, and Tarjan bridges.
   - Brute-force permutation/colouring oracles for Stage 8 and Stage 9, plus empirical triangle-inequality validation on road distance matrices.
   - Dedicated coverage for CAPEX-vs-SLA Pareto sweep, JSON/CSV Deployment Pack manifests, physical conduit SPOF detection, interactive simulator click parsing, OSM GeoDataFrame feature clustering, Brownfield capacity/coverage expansion, and headless Streamlit `AppTest` UI smoke/regression tests.

@@ -235,3 +235,40 @@ def test_app_four_executive_tabs_and_min_cost_toggle():
     solver_radio.set_value("Min-Cost Flow (nearest tie-break)").run()
     assert not at.exception
     assert any("Min-Cost Flow (nearest tie-break)" in str(c.value) for c in at.caption)
+
+
+def test_frontier_admits_no_dominated_point():
+    """A Pareto frontier must contain no point another point beats on both axes.
+
+    Regression, found by mutation testing. `pareto_frontier` keeps a candidate when its delivery
+    strictly exceeds the best seen so far; relaxing that `>` to `>=` lets through points that
+    merely TIE on delivered Mbps while costing more, which are dominated by definition. Every
+    other test in this file passed with that mutation in place, and on real sweeps it inflated
+    the frontier from 5-15 points to 28-51, admitting 12-46 dominated points per seed.
+
+    Ties are common here rather than exotic: delivered Mbps is an integer coming out of max-flow,
+    so many budget/redundancy combinations land on exactly the same figure at different prices.
+    """
+    for seed in (0, 3, 5):
+        r = _build_run_state(seed=seed)
+        pts, frontier, _knee = DS.sweep_capex_vs_sla(
+            r["G"], r["C"], r["D"], r["sites"], r["dm"], r["cust"], r["total_demand"],
+            r["params"]["mbps"], r["ex"]["cost"],
+            r["channels"]["dsatur"]["licence_cost"],
+            exch_mode=r["exch_mode"], redundancy=r["redundancy"],
+            current_budget=12, current_extra=2)
+        assert frontier, f"seed {seed}: sweep produced no frontier"
+        for a in frontier:
+            for b in frontier:
+                if a is b:
+                    continue
+                dominated = (b["delivered_mbps"] >= a["delivered_mbps"]
+                             and b["total_capex_k"] < a["total_capex_k"] - 1e-9)
+                assert not dominated, (
+                    f"seed {seed}: frontier point {a['total_capex_k']:.1f} k$ / "
+                    f"{a['delivered_mbps']} Mbps is dominated by "
+                    f"{b['total_capex_k']:.1f} k$ / {b['delivered_mbps']} Mbps")
+        # and the frontier must be a strict improvement ladder in delivered Mbps
+        ladder = [f["delivered_mbps"] for f in frontier]
+        assert ladder == sorted(set(ladder)), \
+            f"seed {seed}: frontier delivery is not strictly increasing: {ladder}"

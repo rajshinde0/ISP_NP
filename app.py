@@ -55,6 +55,12 @@ with st.sidebar:
             value=True,
         )
         with st.expander("OpenCelliD API & Sample CSV"):
+            # Flagged rather than hidden: this is the one path in the app that needs a key and a
+            # working network, so it is the one that can fail in a demo room. Brownfield mode
+            # itself does not depend on it - the auto-seed above keeps that path offline.
+            st.caption("The CSV download and auto-seed work offline. The API pull below needs an "
+                       "OpenCelliD key and network access, so it is not part of the offline demo "
+                       "path; brownfield planning works without it.")
             _sample_g = st.session_state["r"]["G"] if "r" in st.session_state else P.synthetic_graph()
             st.download_button(
                 "Download sample Brownfield CSV",
@@ -705,12 +711,28 @@ with tab_map:
             k_col3.metric("Current vs. Knee", f"{_gap_k:+.1f} k$",
                           f"{(100 * r['flow'] / max(1, r['total_demand'])) - _knee['delivered_pct']:+.1f}% SLA",
                           delta_color="off")
-            st.caption(md(
-                f"Pareto knee at **{_knee['total_capex_k']:.1f} k$** (budget {_knee['budget']} k$/tower, "
-                f"+{_knee['extra_links']} redundant links) delivering **{_knee['delivered_pct']:.1f}%** "
-                f"({_knee['delivered_mbps']} Mbps). Beyond this elbow, additional CAPEX yields diminishing "
-                f"bandwidth returns."
-            ))
+            # E11 measured what the knee actually costs, and it does not support calling this
+            # point "the recommendation". Over 20 plans it surrenders 25.2 +/- 9.1 points of
+            # delivered bandwidth to save 23.2 +/- 6.4 k$ - about 2.5 k$ per point given up.
+            # Whether that is a good trade depends on what a point of bandwidth is worth to the
+            # operator, and the model never prices one. So the knee is reported as a landmark on
+            # the curve, with what it forgoes stated next to it, rather than as an answer.
+            _best_pt = max(_frontier, key=lambda f: f["delivered_pct"]) if _frontier else None
+            _txt = (f"Pareto knee at **{_knee['total_capex_k']:.1f} k$** (budget "
+                    f"{_knee['budget']} k$/tower, +{_knee['extra_links']} redundant links) "
+                    f"delivering **{_knee['delivered_pct']:.1f}%** ({_knee['delivered_mbps']} Mbps). "
+                    f"This is the point furthest above the chord across the frontier — the "
+                    f"maximum-chord rule — **not a recommendation**. ")
+            if _best_pt is not None and _best_pt["delivered_pct"] > _knee["delivered_pct"] + 1e-9:
+                _up = _best_pt["delivered_pct"] - _knee["delivered_pct"]
+                _pay = _best_pt["total_capex_k"] - _knee["total_capex_k"]
+                _txt += (f"Buying up to the frontier's best instead costs **{_pay:.1f} k$ more** "
+                         f"for **{_up:.1f} more points** of delivered bandwidth "
+                         f"({_pay / _up:.1f} k$ per point). Whether that is worth it depends on "
+                         f"what a point of bandwidth is worth, which this model does not price. ")
+            _txt += ("Across 20 plans E11 measured the knee surrendering 25.2 ± 9.1 points to "
+                     "save 23.2 ± 6.4 k$.")
+            st.caption(md(_txt))
         if _frontier:
             st.dataframe(
                 [
@@ -804,7 +826,7 @@ with tab_cap:
             "Solver": x["solver"],
             "Cost (k$)": f"{x['cost']:.1f}",
             "Coverage (%)": f"{x['coverage_pct']:.1f}%",
-            "Nodes": f"{x['nodes']:,}" if "nodes" in x else "-",
+            "Nodes": f"{x['nodes']:,}" if "nodes" in x else "—",   # em dash: a lone "-" renders as a list bullet
             "Time (s)": f"{x['runtime_s']:.3f}",
             "Status": (
                 "Optimal" if x.get("optimal")
