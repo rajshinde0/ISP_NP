@@ -201,10 +201,12 @@ Built by `scratchpad/build_deck.py` and verified by exporting slides to PNG thro
 
 **Still manual, and worth doing before submission:**
 
-1. **Guide / faculty name** on the title slide is still `[Enter details]` — it is not recorded
-   anywhere in the repository, so it was not guessed.
-2. **Speaker notes** for slides 15 to 17. The notes in this file are written for that purpose.
-3. The deck has **no chart** for the stage 9 result. A two-bar comparison of 2,274 against
-   2,175 customer-hours would carry it better than the table currently does.
-4. Slide 4's architecture diagram still shows six pipeline boxes; the later-stage modules are
+1. **Speaker notes** for slides 15 to 17. The notes in this file are written for that purpose.
+2. Slide 4's architecture diagram still shows six pipeline boxes; the later-stage modules are
    named in the technical report but not drawn here.
+
+Done since: the title slide carries the guide's name, and slide 16 now has a chart. The chart
+plots each tour's **penalty on both objectives** rather than raw customer-hours. Two bars at
+2,274 and 2,175 are a 4.6% gap that reads as "no difference" against a true zero baseline, and
+cropping the axis to make it look bigger would overstate the result. Plotting 0% / 4.6% against
+29.7% / 0% keeps an honest zero and makes the trade-off cross, which is the finding itself.
