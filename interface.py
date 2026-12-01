@@ -22,6 +22,12 @@ The graph object itself is the plan's third contract item and is honoured exactl
 read the same NetworkX graph stage 0 built, never a reconstruction of it.  Every node carries
 x / y in **metres** (projected) for distance maths and lat / lon in degrees for display; every
 edge carries "length" in metres.
+
+The two-person split above is the file's original purpose and is kept as written, because the
+data contract it fixed is still the one every stage obeys.  The file has since outgrown that
+scope: stages 7, 8 and 9 arrived after the split and put their calibrated constants here too,
+at the bottom, for the same reason the earlier ones are here - a number that two modules must
+agree on does not belong inside either of them.
 """
 from typing import TypedDict
 

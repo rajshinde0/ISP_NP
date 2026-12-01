@@ -152,7 +152,16 @@ flowchart TD
     J --> K
     K --> L[Joint customer assignment and backbone flow]
     L --> M[Service accounting and minimum cut]
+    J --> S[Laplacian spectrum: lambda-2 and the Fiedler cut]
+    E --> T[Stage 8: interference graph and channel colouring]
+    M --> R[Stage 7: disruption, then greedy and exact recovery]
+    R --> U[Stage 9: crew round, shortest tour vs least downtime]
+    I --> U
     M --> N[Dashboard and road-route queries]
+    S --> N
+    T --> N
+    R --> N
+    U --> N
 ```
 
 Dijkstra is defined before backbone code because the latter needs it to build the road-distance matrix. File order therefore differs from the numbered planning stages. Dashboard sections also place the route visualisation before some backbone tables.
@@ -1065,7 +1074,7 @@ These objectives do not combine into a proof of a globally cheapest, fully serve
 
 ### 12.5 Modelling limits
 
-- Circular coverage ignores buildings, terrain, interference, frequency planning and antenna orientation.
+- Circular coverage ignores buildings, terrain and antenna orientation. Interference and frequency planning are no longer ignored outright - stage 8 assigns channels so that no two overlapping towers share one - but the model is a binary overlap test, not a signal-to-interference ratio, and it has no adjacent-channel leakage, power control or sectored antennas. One channel is assigned per tower rather than per sector.
 - OSM mode uses real roads but generated demand and costs; it is not a validated Pune demand study.
 - Converting driving roads to an undirected graph removes one-way restrictions; this is a planning simplification, not a driving-navigation guarantee.
 - Road distance is neither radio distance nor measured packet latency.
@@ -1073,7 +1082,7 @@ These objectives do not combine into a proof of a globally cheapest, fully serve
 - Node splitting uses purchased tower capacity as a shared transit/local limit at non-exchange towers, while the exchange's upstream entry bypasses that transit arc. Real access radios and backbone switches can have separate specifications.
 - Upstream supply is modelled as sufficiently large (`sum(caps)`), not as a purchased external contract.
 - Integral Mbps may split customer clusters or partially serve customers; throughput maximisation has no fairness, priority or minimum-service guarantee.
-- The model plans one traffic snapshot with one exchange; it does not simulate traffic growth, outages or time-varying congestion.
+- The model plans one traffic snapshot with one exchange. Stage 7 applies discrete outages and demand surges to that snapshot and prices the recovery, but it does not simulate traffic growth or time-varying congestion, and it advances no clock: a scenario is a changed network, not a timeline. Stage 9's crew round is the one place duration appears, and only as the order stops are reached.
 - Geometric coverage metrics use weights for sampled demand on the selected road component. They do not measure coverage of every resident in an administrative city boundary.
 - Some source comments describe older behavior. The walkthrough follows executable code and records important discrepancies rather than treating every comment as authoritative.
 
@@ -1083,7 +1092,6 @@ These objectives do not combine into a proof of a globally cheapest, fully serve
 |---|---|---|
 | Import real demand and candidate costs | More meaningful local plans | Input schema, coordinate checks, provenance and validation |
 | Joint tower/equipment design | Optimise investment against service targets | A combined optimisation formulation rather than independent stages |
-| Cost-aware customer allocation | Prefer nearer or cheaper assignments among useful flows | A min-cost flow objective and clearly defined costs |
 | Whole-customer service | Avoid fractional customer Mbps allocations | Discrete assignment constraints; ordinary integral Mbps flow is insufficient |
 | Multiple exchanges | Reduce dependency on one head-end | Multi-source capacity and a revised placement objective |
 | Physical cable diversity | Model real common failures | Expand logical links to road paths and track shared segments |
@@ -1091,6 +1099,13 @@ These objectives do not combine into a proof of a globally cheapest, fully serve
 | Real radio propagation | Improve eligibility estimates | Terrain/building data and a validated propagation model |
 
 These are future capabilities, not current implemented features.
+
+Two entries were removed from this table because they have since shipped, and leaving them here
+would have understated the project rather than overstating it. **Cost-aware customer allocation**
+is implemented: `planner.min_cost_flow` prices every coverage arc by road distance, and E5
+measures it at 81,158 +/- 55,330 customer-metres shorter than plain max-flow at identical
+service. **Outage modelling** is implemented as stage 7. The limits that remain are recorded in
+12.5 above.
 
 ## 13 Glossary
 

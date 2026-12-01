@@ -16,7 +16,7 @@ The default plan builds six towers for 80.93 k$ and buys 60 k$ of equipment. It 
 
 The inputs are a connected road graph, weighted customer demand and candidate sites. Nodes carry projected x/y in metres and lat/lon for display; edges carry length in metres. Demand weight counts customers, and multiplying it by Mbps per customer gives requested bandwidth.
 
-OpenStreetMap supplies real roads. Demand locations, candidate sites, tiers and costs remain synthetic in both modes. Circular coverage ignores terrain, buildings and radio interference. Roads determine cable-distance estimates and routing; displayed backbone lines are schematic straight lines.
+OpenStreetMap supplies real roads. Demand locations, candidate sites, tiers and costs remain synthetic in both modes. Circular coverage ignores terrain and buildings. Radio interference is modelled only as a binary overlap of coverage discs, which is what stage 8 colours; it is not a signal-to-interference ratio. Roads determine cable-distance estimates and routing; displayed backbone lines are schematic straight lines.
 
 Candidates store graph node, tier, cost and coverage mask; demand stores graph node and weight. The written contract and calibrated constants live in `interface.py`. The delivery result contains total delivered Mbps, per-tower local delivery, per-demand delivery and minimum-cut arcs.
 
@@ -170,9 +170,9 @@ The suite contains 271 collected cases. Stages 8 and 9 add brute-force oracles o
 A bounded 1,000 m live OSM fetch was attempted, but the environment proxy refused the geocoding connection. Live fetching remains unverified here. Offline mocks and graph-conversion tests pass. The spatial radius does not guarantee a wall-clock response time. Offline tests cover request arguments, graph flattening and controlled errors. External geocoding and Overpass availability remain separate from offline algorithm correctness.
 
 - Tower selection minimises build cost, not total cost per delivered customer. Equipment, topology and exchange are staged choices.
-- Project cost includes construction and equipment; cable is reported in metres without a trenching price model.
+- Project cost includes construction and equipment; backbone cable is reported in metres without a trenching price model. Stage 7 does price cable, at `CABLE_COST_PER_KM`, but only to compare recovery actions against each other - it is not added to the project total.
 - Radio propagation, real demand, physical cable diversity, upstream contracts and fairness are outside the model.
-- Whole-customer assignment and preferences among tied solutions need a different optimisation objective or formulation.
+- Whole-customer assignment needs a different formulation: integral Mbps flow can still split a demand cluster across towers. Preferences among tied solutions no longer do - `min_cost_flow` prices coverage arcs by road distance and breaks those ties toward the nearer tower, measured by E5 at 81,158 +/- 55,330 customer-metres shorter at identical service.
 
 ## 7 Contributions and reproduction
 
